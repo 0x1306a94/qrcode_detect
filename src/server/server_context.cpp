@@ -9,6 +9,9 @@
 
 #include "handler/ordered_worker_pool.hpp"
 
+#include <qrcode_detect/core/detector.hpp>
+#include <qrcode_detect/core/detector_factory.hpp>
+
 #include <algorithm>
 #include <thread>
 
@@ -41,6 +44,19 @@ std::string Context::GetCacheDir() const {
 
 handler::OrderedWorkerPool &Context::GetDetectWorkerPool() const {
     return *g_context->m_detect_worker_pool;
+}
+
+std::shared_ptr<qrcode::detect::Detector> Context::GetDetector(qrcode::detect::DetectorType type) const {
+    if (type < qrcode::detect::DetectorType::Wechat || type > qrcode::detect::DetectorType::ZBar) {
+        return nullptr;
+    }
+
+    thread_local std::shared_ptr<qrcode::detect::Detector> cache[5];
+    auto index = static_cast<int>(type);
+    if (!cache[index]) {
+        cache[index] = qrcode::detect::DetectorFactory::Create(type, m_model_dir);
+    }
+    return cache[index];
 }
 
 void Context::Init(const std::string model_dir, const std::string cache_dir, std::size_t detect_worker_count) {

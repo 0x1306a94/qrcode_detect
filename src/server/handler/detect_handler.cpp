@@ -32,7 +32,6 @@
 #include <qrcode_detect/core/AutoBuffer.hpp>
 #include <qrcode_detect/core/detect_result.hpp>
 #include <qrcode_detect/core/detector.hpp>
-#include <qrcode_detect/core/detector_factory.hpp>
 #include <qrcode_detect/core/image_loader.hpp>
 #include <qrcode_detect/core/sliding_window_detector.hpp>
 
@@ -206,10 +205,8 @@ std::shared_ptr<qrcode::detect::Detector> DetectorFactory(qrcode::detect::Detect
                                                           const context::Context &ctx,
                                                           int maxWindowSize = 0,
                                                           float overlapRatio = 0.2f) {
-    std::shared_ptr<qrcode::detect::Detector> detector = nullptr;
-    if (type >= qrcode::detect::DetectorType::Wechat && type <= qrcode::detect::DetectorType::ZBar) {
-        detector = qrcode::detect::DetectorFactory::Create(type, ctx.GetModelDir());
-    } else {
+    auto detector = ctx.GetDetector(type);
+    if (!detector) {
         return nullptr;
     }
 

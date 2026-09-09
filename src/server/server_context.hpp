@@ -8,6 +8,8 @@
 #ifndef server_context_hpp
 #define server_context_hpp
 
+#include <qrcode_detect/core/detector_type.hpp>
+
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -15,6 +17,12 @@
 namespace handler {
 class OrderedWorkerPool;
 }
+
+namespace qrcode {
+namespace detect {
+class Detector;
+}
+}  // namespace qrcode
 
 namespace context {
 class Context {
@@ -27,6 +35,7 @@ class Context {
     std::string GetModelDir() const;
     std::string GetCacheDir() const;
     handler::OrderedWorkerPool &GetDetectWorkerPool() const;
+    std::shared_ptr<qrcode::detect::Detector> GetDetector(qrcode::detect::DetectorType type) const;
 
   private:
     std::string m_model_dir;
