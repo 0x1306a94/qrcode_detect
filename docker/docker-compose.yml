@@ -1,6 +1,6 @@
 services:
   qrcode_detect:
-    image: qrcode_detect:v1.0.0
+    image: qrcode_detect:v1.1.0
     container_name: qrcode_detect_server
     ports:
       - "9999:9999"

@@ -248,6 +248,11 @@ int Detect::detect(const HttpContextPtr &ctx) {
                 params.url.size(),
                 [&](std::size_t index) {
                     const auto &url = params.url[index];
+                    if (!(url.find("http://") == 0 || url.find("https://") == 0)) {
+                        SPDLOG_ERROR("[traceId={}] url 非法 {}", traceId, url);
+                        return qrcode::detect::Result(0u);
+                    }
+
                     TaskTimingLogger logger(traceId, "url", url);
 
                     std::shared_ptr<qrcode::detect::Detector> detector;
@@ -255,11 +260,9 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         ScopedTimer timer(logger.timings.createDetectorMs);
                         detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
                     }
-                    if (!detector) {
-                        throw std::runtime_error(fmt::format("create detector fial type: {}", static_cast<int>(params.type)));
-                    }
 
-                    if (!(url.find("http://") == 0 || url.find("https://") == 0)) {
+                    if (!detector) {
+                        SPDLOG_ERROR("[traceId={}] detector type 非法 {}", traceId, static_cast<int>(params.type));
                         return qrcode::detect::Result(0u);
                     }
 

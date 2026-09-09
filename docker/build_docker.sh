@@ -2,7 +2,7 @@
 
 set -e
 
-VERSION="v1.0.0"
+VERSION="v1.1.0"
 DOCKER_IMAGE_NAME="qrcode_detect:${VERSION}"
 INSTALL_DIR_NAME="qrcode_detect"
 GIT_ROOT_DIR=$(realpath $(dirname $(dirname $0)))

@@ -4,7 +4,7 @@ set -e
 
 CUR_DIR=$PWD
 
-DEB_VERSION="1.0.0"
+DEB_VERSION="1.1.0"
 DEB_NAME="qrcode-detect-${DEB_VERSION}-amd64.deb"
 
 GIT_ROOT_DIR=$(realpath $(dirname $(dirname $0)))
