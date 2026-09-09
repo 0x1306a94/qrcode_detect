@@ -35,8 +35,11 @@
 #include <qrcode_detect/core/image_loader.hpp>
 #include <qrcode_detect/core/sliding_window_detector.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <random>
 
 namespace fs = std::filesystem;
@@ -143,6 +146,71 @@ static std::string getOrCreateTraceId(const HttpContextPtr &ctx) {
     return traceId;
 }
 
+struct StageTimings {
+    uint64_t createDetectorMs = 0;
+    uint64_t cacheLookupMs = 0;
+    uint64_t downloadMs = 0;
+    uint64_t decodeMs = 0;
+    uint64_t detectMs = 0;
+    uint64_t cacheSaveMs = 0;
+    uint64_t totalMs = 0;
+    bool cacheHit = false;
+};
+
+class ScopedTimer {
+  public:
+    explicit ScopedTimer(uint64_t &target)
+        : target_(target) {
+    }
+
+    ~ScopedTimer() {
+        target_ = duration_cast<milliseconds>(sw_.elapsed()).count();
+    }
+
+    ScopedTimer(const ScopedTimer &) = delete;
+    ScopedTimer &operator=(const ScopedTimer &) = delete;
+
+  private:
+    spdlog::stopwatch sw_;
+    uint64_t &target_;
+};
+
+class TaskTimingLogger {
+  public:
+    TaskTimingLogger(const std::string &traceId, const std::string &source, std::string detail)
+        : traceId_(traceId)
+        , source_(source)
+        , detail_(std::move(detail)) {
+    }
+
+    TaskTimingLogger(const TaskTimingLogger &) = delete;
+    TaskTimingLogger &operator=(const TaskTimingLogger &) = delete;
+
+    ~TaskTimingLogger() {
+        timings.totalMs = duration_cast<milliseconds>(total_.elapsed()).count();
+        SPDLOG_INFO("[traceId={}] task timings source={} cache_hit={} create_detector={}ms cache_lookup={}ms download={}ms decode={}ms detect={}ms cache_save={}ms total={}ms detail={}",
+                    traceId_,
+                    source_,
+                    timings.cacheHit ? "true" : "false",
+                    timings.createDetectorMs,
+                    timings.cacheLookupMs,
+                    timings.downloadMs,
+                    timings.decodeMs,
+                    timings.detectMs,
+                    timings.cacheSaveMs,
+                    timings.totalMs,
+                    detail_);
+    }
+
+    StageTimings timings;
+
+  private:
+    std::string traceId_;
+    std::string source_;
+    std::string detail_;
+    spdlog::stopwatch total_;
+};
+
 std::shared_ptr<qrcode::detect::Detector> DetectorFactory(qrcode::detect::DetectorType type,
                                                           const context::Context &ctx,
                                                           int maxWindowSize = 0,
@@ -192,7 +260,13 @@ int Detect::detect(const HttpContextPtr &ctx) {
                 params.url.size(),
                 [&](std::size_t index) {
                     const auto &url = params.url[index];
-                    auto detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+                    TaskTimingLogger logger(traceId, "url", url);
+
+                    std::shared_ptr<qrcode::detect::Detector> detector;
+                    {
+                        ScopedTimer timer(logger.timings.createDetectorMs);
+                        detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+                    }
                     if (!detector) {
                         throw std::runtime_error(fmt::format("create detector fial type: {}", static_cast<int>(params.type)));
                     }
@@ -203,29 +277,47 @@ int Detect::detect(const HttpContextPtr &ctx) {
 
                     std::string cacheKey;
                     if (useCache) {
-                        cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio);
                         qrcode::detect::Result cachedResult{0};
-                        if (loadCache(cacheDir, cacheKey, traceId, cachedResult)) {
+                        bool hit = false;
+                        {
+                            ScopedTimer timer(logger.timings.cacheLookupMs);
+                            cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio);
+                            hit = loadCache(cacheDir, cacheKey, traceId, cachedResult);
+                        }
+                        if (hit) {
+                            logger.timings.cacheHit = true;
                             return cachedResult;
                         }
                     }
 
                     qrcode::common::AutoBuffer buffer;
-                    spdlog::stopwatch sw;
-                    auto size = qrcode::download::image_from_url(url, buffer);
-                    SPDLOG_INFO("[traceId={}] 加载网络图片: url: {} elapsed: {}", traceId, url, duration_cast<milliseconds>(sw.elapsed()));
+                    std::size_t size = 0;
+                    {
+                        ScopedTimer timer(logger.timings.downloadMs);
+                        size = qrcode::download::image_from_url(url, buffer);
+                    }
                     if (size == 0) {
+                        SPDLOG_WARN("[traceId={}] download failed or empty: {}", traceId, url);
                         return qrcode::detect::Result(0u);
                     }
 
-                    auto image = qrcode::detect::ImageLoader::fromBuffer(buffer);
-                    auto result = detector->detect(image, traceId);
+                    std::shared_ptr<cv::Mat> image;
+                    {
+                        ScopedTimer timer(logger.timings.decodeMs);
+                        image = qrcode::detect::ImageLoader::fromBuffer(buffer);
+                    }
+
+                    std::optional<qrcode::detect::Result> result;
+                    {
+                        ScopedTimer timer(logger.timings.detectMs);
+                        result = detector->detect(image, traceId);
+                    }
                     if (!result) {
                         return qrcode::detect::Result(0u);
                     }
 
-                    SPDLOG_INFO("[traceId={}] 检测网络图片: url: {} elapsed: {}ms", traceId, url, result->elapsed);
                     if (useCache) {
+                        ScopedTimer timer(logger.timings.cacheSaveMs);
                         saveCache(cacheDir, cacheKey, traceId, result.value());
                     }
                     return result.value();
@@ -241,7 +333,12 @@ int Detect::detect(const HttpContextPtr &ctx) {
         if (params.base64.empty()) {
             break;
         }
-        auto detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+        std::shared_ptr<qrcode::detect::Detector> detector;
+        uint64_t createDetectorMs = 0;
+        {
+            ScopedTimer timer(createDetectorMs);
+            detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+        }
         if (!detector) {
             SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(params.type));
             auto msg = fmt::format("create detector fial type: {}", static_cast<int>(params.type));
@@ -250,10 +347,23 @@ int Detect::detect(const HttpContextPtr &ctx) {
         std::vector<qrcode::detect::Result> results;
         size_t index = 0;
         for (const auto &item : params.base64) {
-            auto image = qrcode::detect::ImageLoader::fromBase64(item);
-            auto result = detector->detect(image, traceId);
+            TaskTimingLogger logger(traceId, "base64", std::to_string(index));
+            if (index == 0) {
+                logger.timings.createDetectorMs = createDetectorMs;
+            }
+
+            std::shared_ptr<cv::Mat> image;
+            {
+                ScopedTimer timer(logger.timings.decodeMs);
+                image = qrcode::detect::ImageLoader::fromBase64(item);
+            }
+
+            std::optional<qrcode::detect::Result> result;
+            {
+                ScopedTimer timer(logger.timings.detectMs);
+                result = detector->detect(image, traceId);
+            }
             if (result) {
-                SPDLOG_INFO("[traceId={}] 检测base64图片: index: {} elapsed: {}ms", traceId, index, result->elapsed);
                 results.push_back(result.value());
             } else {
                 results.emplace_back(0);
@@ -276,16 +386,31 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
         SPDLOG_ERROR("[traceId={}] file empty", traceId);
         return SendFail(ctx, 400, "file empty");
     }
-    auto detector = DetectorFactory(type, *context::Context::Current(), maxWindowSize, overlapRatio);
+    TaskTimingLogger logger(traceId, "file", "");
+
+    std::shared_ptr<qrcode::detect::Detector> detector;
+    {
+        ScopedTimer timer(logger.timings.createDetectorMs);
+        detector = DetectorFactory(type, *context::Context::Current(), maxWindowSize, overlapRatio);
+    }
     if (!detector) {
         SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
         auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
         return SendFail(ctx, 400, msg);
     }
-    auto image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size());
-    auto result = detector->detect(image, traceId);
+
+    std::shared_ptr<cv::Mat> image;
+    {
+        ScopedTimer timer(logger.timings.decodeMs);
+        image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size());
+    }
+
+    std::optional<qrcode::detect::Result> result;
+    {
+        ScopedTimer timer(logger.timings.detectMs);
+        result = detector->detect(image, traceId);
+    }
     if (result) {
-        SPDLOG_INFO("[traceId={}] 检测文件图片: elapsed: {}ms", traceId, result->elapsed);
         return SendSuccess(ctx, result.value());
     }
     return SendSuccess(ctx, qrcode::detect::Result(0));
