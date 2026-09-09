@@ -25,6 +25,7 @@
 
 #include "../MD5.h"
 #include "../image_downloader.hpp"
+#include "../metrics.hpp"
 #include "../reqparmas.hpp"
 #include "../server_context.hpp"
 
@@ -146,20 +147,9 @@ static std::string getOrCreateTraceId(const HttpContextPtr &ctx) {
     return traceId;
 }
 
-struct StageTimings {
-    uint64_t createDetectorMs = 0;
-    uint64_t cacheLookupMs = 0;
-    uint64_t downloadMs = 0;
-    uint64_t decodeMs = 0;
-    uint64_t detectMs = 0;
-    uint64_t cacheSaveMs = 0;
-    uint64_t totalMs = 0;
-    bool cacheHit = false;
-};
-
 class ScopedTimer {
   public:
-    explicit ScopedTimer(uint64_t &target)
+    explicit ScopedTimer(std::optional<uint64_t> &target)
         : target_(target) {
     }
 
@@ -172,7 +162,7 @@ class ScopedTimer {
 
   private:
     spdlog::stopwatch sw_;
-    uint64_t &target_;
+    std::optional<uint64_t> &target_;
 };
 
 class TaskTimingLogger {
@@ -192,14 +182,15 @@ class TaskTimingLogger {
                     traceId_,
                     source_,
                     timings.cacheHit ? "true" : "false",
-                    timings.createDetectorMs,
-                    timings.cacheLookupMs,
-                    timings.downloadMs,
-                    timings.decodeMs,
-                    timings.detectMs,
-                    timings.cacheSaveMs,
+                    timings.createDetectorMs.value_or(0),
+                    timings.cacheLookupMs.value_or(0),
+                    timings.downloadMs.value_or(0),
+                    timings.decodeMs.value_or(0),
+                    timings.detectMs.value_or(0),
+                    timings.cacheSaveMs.value_or(0),
                     timings.totalMs,
                     detail_);
+        Metrics::instance().observe(source_, timings);
     }
 
     StageTimings timings;
@@ -334,7 +325,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
             break;
         }
         std::shared_ptr<qrcode::detect::Detector> detector;
-        uint64_t createDetectorMs = 0;
+        std::optional<uint64_t> createDetectorMs;
         {
             ScopedTimer timer(createDetectorMs);
             detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);

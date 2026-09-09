@@ -8,8 +8,9 @@
 #include "router.hpp"
 
 #include "handler/common_handler.hpp"
-
 #include "handler/detect_handler.hpp"
+
+#include "metrics.hpp"
 
 #include <hv/HttpService.h>
 
@@ -37,6 +38,10 @@ void Router::Register(hv::HttpService &service) {
 
     service.GET("/health", [](const HttpContextPtr &ctx) -> int {
         return handler::SendSuccess(ctx);
+    });
+
+    service.GET("/stats", [](const HttpContextPtr &ctx) -> int {
+        return handler::SendSuccess(ctx, handler::Metrics::instance().snapshot());
     });
 
     service.GET("/version", [](const HttpContextPtr &ctx) -> int {
