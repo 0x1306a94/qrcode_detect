@@ -255,17 +255,6 @@ int Detect::detect(const HttpContextPtr &ctx) {
 
                     TaskTimingLogger logger(traceId, "url", url);
 
-                    std::shared_ptr<qrcode::detect::Detector> detector;
-                    {
-                        ScopedTimer timer(logger.timings.createDetectorMs);
-                        detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
-                    }
-
-                    if (!detector) {
-                        SPDLOG_ERROR("[traceId={}] detector type 非法 {}", traceId, static_cast<int>(params.type));
-                        return qrcode::detect::Result(0u);
-                    }
-
                     std::string cacheKey;
                     if (useCache) {
                         qrcode::detect::Result cachedResult{0};
@@ -287,6 +276,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         ScopedTimer timer(logger.timings.downloadMs);
                         size = qrcode::download::image_from_url(url, buffer);
                     }
+
                     if (size == 0) {
                         SPDLOG_WARN("[traceId={}] download failed or empty: {}", traceId, url);
                         return qrcode::detect::Result(0u);
@@ -298,11 +288,28 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         image = qrcode::detect::ImageLoader::fromBuffer(buffer);
                     }
 
+                    if (!image) {
+                        SPDLOG_ERROR("[traceId={}] image decode fail", traceId);
+                        return qrcode::detect::Result(0u);
+                    }
+
+                    std::shared_ptr<qrcode::detect::Detector> detector;
+                    {
+                        ScopedTimer timer(logger.timings.createDetectorMs);
+                        detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+                    }
+
+                    if (!detector) {
+                        SPDLOG_ERROR("[traceId={}] detector type 非法 {}", traceId, static_cast<int>(params.type));
+                        return qrcode::detect::Result(0u);
+                    }
+
                     std::optional<qrcode::detect::Result> result;
                     {
                         ScopedTimer timer(logger.timings.detectMs);
                         result = detector->detect(image, traceId);
                     }
+
                     if (!result) {
                         return qrcode::detect::Result(0u);
                     }
