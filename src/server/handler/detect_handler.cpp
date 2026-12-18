@@ -41,6 +41,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -220,10 +221,18 @@ std::shared_ptr<qrcode::detect::Detector> DetectorFactory(qrcode::detect::Detect
 
 int Detect::detect(const HttpContextPtr &ctx) {
     const auto traceId = getOrCreateTraceId(ctx);
-    auto json = ctx->request->GetJson();
+    const auto &json = ctx->request->GetJson();
     reqparmas::DetectRequest params;
+    std::vector<const std::string *> base64Items;
     try {
         ns::from_json(json, params);
+        if (json.contains("base64") && json["base64"].is_array()) {
+            const auto &base64Array = json["base64"];
+            base64Items.reserve(base64Array.size());
+            for (const auto &item : base64Array) {
+                base64Items.push_back(&item.get_ref<const std::string &>());
+            }
+        }
     } catch (const std::exception &err) {
         SPDLOG_ERROR("[traceId={}] {}", traceId, err.what());
         return SendFail(ctx, 400, err.what());
@@ -328,47 +337,60 @@ int Detect::detect(const HttpContextPtr &ctx) {
     } while (0);
 
     do {
-        if (params.base64.empty()) {
+        if (base64Items.empty()) {
             break;
         }
-        std::shared_ptr<qrcode::detect::Detector> detector;
-        std::optional<uint64_t> createDetectorMs;
-        {
-            ScopedTimer timer(createDetectorMs);
-            detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
-        }
-        if (!detector) {
+
+        if (params.type < qrcode::detect::DetectorType::Wechat || params.type > qrcode::detect::DetectorType::ZBar) {
             SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(params.type));
             auto msg = fmt::format("create detector fial type: {}", static_cast<int>(params.type));
             return SendFail(ctx, 400, msg);
         }
-        std::vector<qrcode::detect::Result> results;
-        size_t index = 0;
-        for (const auto &item : params.base64) {
-            TaskTimingLogger logger(traceId, "base64", std::to_string(index));
-            if (index == 0) {
-                logger.timings.createDetectorMs = createDetectorMs;
-            }
 
-            std::shared_ptr<cv::Mat> image;
-            {
-                ScopedTimer timer(logger.timings.decodeMs);
-                image = qrcode::detect::ImageLoader::fromBase64(item);
-            }
+        try {
+            auto results = currentContext->GetDetectWorkerPool().run(
+                base64Items.size(),
+                [&](std::size_t index) {
+                    TaskTimingLogger logger(traceId, "base64", std::to_string(index));
 
-            std::optional<qrcode::detect::Result> result;
-            {
-                ScopedTimer timer(logger.timings.detectMs);
-                result = detector->detect(image, traceId);
-            }
-            if (result) {
-                results.push_back(result.value());
-            } else {
-                results.emplace_back(0);
-            }
-            index++;
+                    std::shared_ptr<cv::Mat> image;
+                    {
+                        ScopedTimer timer(logger.timings.decodeMs);
+                        image = qrcode::detect::ImageLoader::fromBase64(*base64Items[index]);
+                    }
+
+                    if (!image) {
+                        SPDLOG_ERROR("[traceId={}] image decode fail", traceId);
+                        return qrcode::detect::Result(0u);
+                    }
+
+                    std::shared_ptr<qrcode::detect::Detector> detector;
+                    {
+                        ScopedTimer timer(logger.timings.createDetectorMs);
+                        detector = DetectorFactory(params.type, *currentContext, params.maxWindowSize, params.overlapRatio);
+                    }
+
+                    if (!detector) {
+                        SPDLOG_ERROR("[traceId={}] detector type 非法 {}", traceId, static_cast<int>(params.type));
+                        return qrcode::detect::Result(0u);
+                    }
+
+                    std::optional<qrcode::detect::Result> result;
+                    {
+                        ScopedTimer timer(logger.timings.detectMs);
+                        result = detector->detect(image, traceId);
+                    }
+
+                    if (!result) {
+                        return qrcode::detect::Result(0u);
+                    }
+                    return result.value();
+                });
+            return SendSuccess(ctx, results);
+        } catch (const std::exception &err) {
+            SPDLOG_ERROR("[traceId={}] {}", traceId, err.what());
+            return SendFail(ctx, 400, err.what());
         }
-        return SendSuccess(ctx, results);
     } while (0);
 
     return SendFail(ctx, 400, "base64 and url empty");

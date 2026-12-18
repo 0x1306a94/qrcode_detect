@@ -23,10 +23,6 @@ void from_json(const nlohmann::json &j, reqparmas::DetectRequest &request) {
         request.type = qrcode::detect::DetectorType::Wechat;
     }
 
-    if (j.contains("base64") && j["base64"].is_array()) {
-        request.base64 = j["base64"].get<std::vector<std::string>>();
-    }
-
     if (j.contains("url") && j["url"].is_array()) {
         request.url = j["url"].get<std::vector<std::string>>();
     }
