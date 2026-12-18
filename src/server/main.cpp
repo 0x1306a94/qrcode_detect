@@ -66,7 +66,7 @@ void setup_log(const std::string &log_dir) {
 
     auto logger = std::make_shared<spdlog::logger>("multi_sink", m_sinks.begin(),
                                                    m_sinks.end());
-    logger->flush_on(spdlog::level::trace);
+    logger->flush_on(spdlog::level::err);
     if (LOG_verbosity < 0) {
         logger->set_level(spdlog::level::err);
         file_sink->set_level(spdlog::level::err);

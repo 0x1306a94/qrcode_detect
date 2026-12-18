@@ -35,6 +35,7 @@ class Yolov3Detector::Implement {
     float confThreshold;
     float nmsThreshold;
     cv::dnn::Net net;
+    std::vector<std::string> outLayerNames;
     zbar::ImageScanner scanner;
     const int inpWidth = 416;
     const int inpHeight = 416;
@@ -47,6 +48,7 @@ class Yolov3Detector::Implement {
         std::string cfg_path = model_dir + "/qrcode-yolov3-tiny.cfg";
         std::string weights_path = model_dir + "/qrcode-yolov3-tiny.weights";
         this->net = cv::dnn::readNet(cfg_path, weights_path);
+        this->outLayerNames = this->net.getUnconnectedOutLayersNames();
     }
 
     ~Implement() {
@@ -64,22 +66,27 @@ class Yolov3Detector::Implement {
         std::vector<cv::Rect> boxes;
         std::vector<cv::Mat> outs;
 
-        cv::Mat input;
-        cv::resize(image, input, cv::Size(this->inpWidth, this->inpHeight), 0, 0, cv::INTER_CUBIC);
-
-        cv::dnn::blobFromImage(input, input, 1 / 255.0, cv::Size(this->inpWidth, this->inpHeight), cv::Scalar(0, 0, 0), true, false);
-        this->net.setInput(input);
-        this->net.forward(outs, this->net.getUnconnectedOutLayersNames());
+        cv::Mat blob;
+        cv::dnn::blobFromImage(image, blob, 1.0 / 255.0, cv::Size(this->inpWidth, this->inpHeight), cv::Scalar(0, 0, 0), true, false);
+        this->net.setInput(blob);
+        this->net.forward(outs, this->outLayerNames);
 
         for (std::size_t i = 0; i < outs.size(); ++i) {
-            float *data = (float *)outs[i].data;
-            for (int j = 0; j < outs[i].rows; ++j, data += outs[i].cols) {
-                cv::Mat scores = outs[i].row(j).colRange(5, outs[i].cols);
-                cv::Point classIdPoint;
-                double confidence;
-                // Get the value and location of the maximum score
-                cv::minMaxLoc(scores, 0, &confidence, 0, &classIdPoint);
-                if (confidence > this->confThreshold) {
+            const int cols = outs[i].cols;
+            if (cols <= 5) {
+                continue;
+            }
+            const float *data = reinterpret_cast<const float *>(outs[i].data);
+            for (int j = 0; j < outs[i].rows; ++j, data += cols) {
+                float maxScore = data[5];
+                int bestClassId = 0;
+                for (int k = 6; k < cols; ++k) {
+                    if (data[k] > maxScore) {
+                        maxScore = data[k];
+                        bestClassId = k - 5;
+                    }
+                }
+                if (maxScore > this->confThreshold) {
                     int centerX = (int)(data[0] * img_w);
                     int centerY = (int)(data[1] * img_h);
                     int width = (int)(data[2] * img_w);
@@ -87,8 +94,8 @@ class Yolov3Detector::Implement {
                     int left = (int)(centerX - width / 2);
                     int top = (int)(centerY - height / 2);
 
-                    classIds.push_back(classIdPoint.x);
-                    confidences.push_back((float)confidence);
+                    classIds.push_back(bestClassId);
+                    confidences.push_back(maxScore);
                     boxes.push_back(cv::Rect(left, top, width, height));
                 }
             }
