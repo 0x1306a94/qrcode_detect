@@ -21,11 +21,82 @@
 
 #include <qrcode_detect/core/detect_result.hpp>
 
+#include <algorithm>
+#include <cstdint>
+
 using std::chrono::duration_cast;
 using std::chrono::milliseconds;
 
 namespace qrcode {
 namespace detect {
+
+namespace {
+
+bool isPurePixelNoise(const cv::Mat &grayImage) {
+    constexpr int kBlockSize = 32;
+    constexpr double kMinNoiseVar = 100.0;
+    constexpr double kMaxNoiseCorr = 0.25;
+    constexpr double kPixelsPerBlock = static_cast<double>(kBlockSize * kBlockSize);
+    constexpr double kPairsPerBlock = static_cast<double>(kBlockSize * (kBlockSize - 1));
+
+    if (grayImage.empty() || grayImage.type() != CV_8UC1 ||
+        grayImage.cols < kBlockSize * 2 || grayImage.rows < kBlockSize * 2) {
+        return false;
+    }
+
+    const int rows = grayImage.rows;
+    const int cols = grayImage.cols;
+    const int fullYBlocks = rows / kBlockSize;
+    const int fullXBlocks = cols / kBlockSize;
+    const int totalYBlocks = fullYBlocks + (rows % kBlockSize != 0 ? 1 : 0);
+    const int totalXBlocks = fullXBlocks + (cols % kBlockSize != 0 ? 1 : 0);
+
+    for (int by = 0; by < totalYBlocks; ++by) {
+        const int y0 = (by < fullYBlocks) ? (by * kBlockSize) : (rows - kBlockSize);
+        for (int bx = 0; bx < totalXBlocks; ++bx) {
+            const int x0 = (bx < fullXBlocks) ? (bx * kBlockSize) : (cols - kBlockSize);
+
+            uint64_t sum = 0;
+            uint64_t sumSq = 0;
+            uint64_t diffSqX = 0;
+            uint64_t diffSqY = 0;
+
+            for (int y = 0; y < kBlockSize; ++y) {
+                const uint8_t *row = grayImage.ptr<uint8_t>(y0 + y) + x0;
+                const uint8_t *nextRow = (y + 1 < kBlockSize) ? (grayImage.ptr<uint8_t>(y0 + y + 1) + x0) : nullptr;
+                for (int x = 0; x < kBlockSize; ++x) {
+                    const int v = row[x];
+                    sum += static_cast<uint64_t>(v);
+                    sumSq += static_cast<uint64_t>(v * v);
+                    if (x + 1 < kBlockSize) {
+                        const int dx = v - static_cast<int>(row[x + 1]);
+                        diffSqX += static_cast<uint64_t>(dx * dx);
+                    }
+                    if (nextRow != nullptr) {
+                        const int dy = v - static_cast<int>(nextRow[x]);
+                        diffSqY += static_cast<uint64_t>(dy * dy);
+                    }
+                }
+            }
+
+            const double mean = static_cast<double>(sum) / kPixelsPerBlock;
+            const double variance = static_cast<double>(sumSq) / kPixelsPerBlock - mean * mean;
+            if (variance < kMinNoiseVar) {
+                return false;
+            }
+
+            const double corrX = 1.0 - (static_cast<double>(diffSqX) / kPairsPerBlock) / (2.0 * variance);
+            const double corrY = 1.0 - (static_cast<double>(diffSqY) / kPairsPerBlock) / (2.0 * variance);
+            if (std::max(corrX, corrY) >= kMaxNoiseCorr) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+}  // namespace
 
 class WechatDetector::Implement {
   public:
@@ -58,6 +129,12 @@ class WechatDetector::Implement {
             cv::cvtColor(image, grayImage, cv::COLOR_BGRA2GRAY);
         } else {
             cv::cvtColor(image, grayImage, cv::COLOR_BGR2GRAY);
+        }
+
+        if (isPurePixelNoise(grayImage)) {
+            auto elapsed = duration_cast<milliseconds>(sw.elapsed());
+            SPDLOG_INFO("[traceId={}] skip pure pixel noise image {}x{}, elapsed: {}", traceId, grayImage.cols, grayImage.rows, elapsed);
+            return Result(static_cast<uint64_t>(elapsed.count()));
         }
 
         std::vector<cv::Mat> points;
