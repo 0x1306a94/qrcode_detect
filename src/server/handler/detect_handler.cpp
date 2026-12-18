@@ -23,11 +23,11 @@
 #include "common_handler.hpp"
 #include "ordered_worker_pool.hpp"
 
-#include "../MD5.h"
 #include "../image_downloader.hpp"
 #include "../metrics.hpp"
 #include "../reqparmas.hpp"
 #include "../server_context.hpp"
+#include "../url_result_cache.hpp"
 
 #include <qrcode_detect/core/detect_result.hpp>
 #include <qrcode_detect/core/detector.hpp>
@@ -35,99 +35,18 @@
 #include <qrcode_detect/core/sliding_window_detector.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <random>
 #include <vector>
 
-namespace fs = std::filesystem;
-
 using std::chrono::duration_cast;
 using std::chrono::milliseconds;
 
 namespace handler {
-
-// Simple hash function for cache key
-static std::string computeCacheKey(const std::string &url,
-                                   int type,
-                                   int maxWindowSize,
-                                   float overlapRatio,
-                                   bool stopOnFirst = false) {
-    std::string data = url + "|" + std::to_string(type) + "|" + std::to_string(maxWindowSize) + "|" + std::to_string(overlapRatio);
-    if (maxWindowSize > 0 && stopOnFirst) {
-        data += "|1";
-    }
-
-    // Use MD5 for cache key
-    MD5 md5;
-    MD5_CTX ctx;
-    md5.MD5Init(&ctx);
-    md5.MD5Update(&ctx, (unsigned char *)data.data(), static_cast<unsigned int>(data.size()));
-    unsigned char digest[16];
-    md5.MD5Final(digest, &ctx);
-
-    char hex[33];
-    for (int i = 0; i < 16; i++) {
-        snprintf(hex + i * 2, 3, "%02x", digest[i]);
-    }
-    hex[32] = '\0';
-    return std::string(hex);
-}
-
-static bool loadCache(const std::string &cacheDir, const std::string &cacheKey, const std::string &traceId, qrcode::detect::Result &result) {
-    if (cacheDir.empty()) {
-        return false;
-    }
-
-    auto cachePath = fs::path(cacheDir) / (cacheKey + ".json");
-    if (!fs::exists(cachePath)) {
-        return false;
-    }
-
-    try {
-        std::ifstream file(cachePath);
-        if (!file.is_open()) {
-            return false;
-        }
-        nlohmann::json j;
-        file >> j;
-        ns::from_json(j, result);
-        SPDLOG_INFO("[traceId={}] cache hit: {}", traceId, cacheKey);
-        return true;
-    } catch (const std::exception &err) {
-        SPDLOG_WARN("[traceId={}] load cache failed: {} - {}", traceId, cachePath.string(), err.what());
-        return false;
-    }
-}
-
-static bool saveCache(const std::string &cacheDir, const std::string &cacheKey, const std::string &traceId, const qrcode::detect::Result &result) {
-    if (cacheDir.empty()) {
-        return false;
-    }
-
-    try {
-        // Create cache directory if not exists
-        if (!fs::exists(cacheDir)) {
-            fs::create_directories(cacheDir);
-        }
-
-        auto cachePath = fs::path(cacheDir) / (cacheKey + ".json");
-        nlohmann::json j;
-        ns::to_json(j, result);
-        std::ofstream file(cachePath);
-        file << j.dump(2);
-        SPDLOG_INFO("[traceId={}] cache saved: {}", traceId, cacheKey);
-        return true;
-    } catch (const std::exception &err) {
-        SPDLOG_WARN("[traceId={}] save cache failed: {} - {}", traceId, cacheKey, err.what());
-        return false;
-    }
-}
 
 static std::string generateTraceId() {
     static constexpr char charset[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -239,6 +158,7 @@ struct PreparedDetectItem {
     std::optional<qrcode::detect::Result> immediateResult;
     std::string cacheKey;
     std::unique_ptr<TaskTimingLogger> logger;
+    CacheEntryMeta cacheMeta;
 };
 
 static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
@@ -249,7 +169,6 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     float overlapRatio,
     bool stopOnFirst,
     const std::string &traceId,
-    const std::string &cacheDir,
     bool useCache) {
     struct ImageTaskSlice {
         std::vector<std::size_t> taskIndices;
@@ -434,11 +353,12 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
         }
 
         if (useCache) {
+            auto &urlCache = currentContext.GetUrlResultCache();
             if (item.logger) {
                 ScopedTimer timer(item.logger->timings.cacheSaveMs);
-                saveCache(cacheDir, item.cacheKey, traceId, *finalResult);
+                urlCache.put(item.cacheKey, item.cacheMeta, *finalResult);
             } else {
-                saveCache(cacheDir, item.cacheKey, traceId, *finalResult);
+                urlCache.put(item.cacheKey, item.cacheMeta, *finalResult);
             }
         }
 
@@ -479,8 +399,8 @@ int Detect::detect(const HttpContextPtr &ctx) {
             break;
         }
 
-        std::string cacheDir = currentContext->GetCacheDir();
-        bool useCache = !cacheDir.empty() && params.cache;
+        auto &urlCache = currentContext->GetUrlResultCache();
+        bool useCache = urlCache.enabled() && params.cache;
 
         try {
             if (params.maxWindowSize > 0) {
@@ -496,17 +416,19 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         auto logger = std::make_unique<TaskTimingLogger>(traceId, "url", url);
 
                         std::string cacheKey;
+                        CacheEntryMeta cacheMeta;
                         if (useCache) {
                             qrcode::detect::Result cachedResult{0};
                             bool hit = false;
                             {
                                 ScopedTimer timer(logger->timings.cacheLookupMs);
-                                cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio, params.stopOnFirst);
-                                hit = loadCache(cacheDir, cacheKey, traceId, cachedResult);
+                                cacheMeta = CacheEntryMeta{url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio, params.stopOnFirst};
+                                cacheKey = UrlResultCache::BuildKey(cacheMeta);
+                                hit = urlCache.get(cacheKey, cachedResult);
                             }
                             if (hit) {
                                 logger->timings.cacheHit = true;
-                                return PreparedDetectItem{nullptr, std::move(cachedResult), {}, nullptr};
+                                return PreparedDetectItem{nullptr, std::move(cachedResult), {}, nullptr, {}};
                             }
                         }
 
@@ -536,7 +458,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                             return PreparedDetectItem{nullptr, qrcode::detect::Result(0u), {}, nullptr};
                         }
 
-                        return PreparedDetectItem{std::move(image), std::nullopt, std::move(cacheKey), std::move(logger)};
+                        return PreparedDetectItem{std::move(image), std::nullopt, std::move(cacheKey), std::move(logger), std::move(cacheMeta)};
                     });
 
                 auto results = runParallelSlidingWindowDetect(
@@ -547,7 +469,6 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     params.overlapRatio,
                     params.stopOnFirst,
                     traceId,
-                    cacheDir,
                     useCache);
                 return SendSuccess(ctx, results);
             }
@@ -564,13 +485,15 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     TaskTimingLogger logger(traceId, "url", url);
 
                     std::string cacheKey;
+                    CacheEntryMeta cacheMeta;
                     if (useCache) {
                         qrcode::detect::Result cachedResult{0};
                         bool hit = false;
                         {
                             ScopedTimer timer(logger.timings.cacheLookupMs);
-                            cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio);
-                            hit = loadCache(cacheDir, cacheKey, traceId, cachedResult);
+                            cacheMeta = CacheEntryMeta{url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio, params.stopOnFirst};
+                            cacheKey = UrlResultCache::BuildKey(cacheMeta);
+                            hit = urlCache.get(cacheKey, cachedResult);
                         }
                         if (hit) {
                             logger.timings.cacheHit = true;
@@ -627,7 +550,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
 
                     if (useCache) {
                         ScopedTimer timer(logger.timings.cacheSaveMs);
-                        saveCache(cacheDir, cacheKey, traceId, result.value());
+                        urlCache.put(cacheKey, cacheMeta, result.value());
                     }
                     return result.value();
                 });
@@ -678,7 +601,6 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     params.overlapRatio,
                     params.stopOnFirst,
                     traceId,
-                    "",
                     false);
                 return SendSuccess(ctx, results);
             }

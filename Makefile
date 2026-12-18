@@ -12,6 +12,7 @@ build_dependencies:
 	./script/build_libhv.sh
 	./script/build_libopencv.sh
 	./script/build_libspdlog.sh
+	./script/build_libsqlite.sh
 	./script/build_libzbar.sh
 
 build_deb:

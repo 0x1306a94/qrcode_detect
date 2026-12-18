@@ -40,6 +40,12 @@
         "commit": "d99ad2a188210cc35067c2e60076eed7c2442bc3",
         "dir": "third_party/opencv_contrib",
         "comment": "version: 4.13.0"
+      },
+      {
+        "url": "${GITHUB_BASE_URL}/sqlite/sqlite.git",
+        "commit": "65ceee7c97b1ec3db2c2e76a78f3c254abc1d473",
+        "dir": "third_party/sqlite",
+        "comment": "version: 3.55.0"
       }
     ]
   },

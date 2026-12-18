@@ -8,6 +8,7 @@
 - [yolo-qrcode-opencv](https://github.com/hpc203/yolo-qrcode-opencv)
 - [libhv](https://github.com/ithewei/libhv)
 - [spdlog](https://github.com/gabime/spdlog)
+- [sqlite](https://github.com/sqlite/sqlite)
 
 ### Build
 
@@ -91,14 +92,19 @@ qrcode_detect_cli visualize -i ./large_image.jpg -o ./windows_preview.jpg
 ### 运行服务端
 
 ```bash
-Usage: qrcode_detect_server [--help] [--version] --port VAR --model VAR [--log VAR] [--daemon] [--detect-worker-count VAR] [--pid VAR] [-V] [--verbose] [-c VAR]
+Usage: qrcode_detect_server [--help] [--version] --port VAR --model VAR [--cache VAR] [--cache-memory-size VAR] [--cache-max-entries VAR] [--cache-ttl VAR] [--log VAR] [--daemon] [--detect-worker-count VAR] [--pid VAR] [-V] [--verbose]
 
 Optional arguments:
   -h, --help     shows help message and exits
   -v, --version  prints version information and exits
   -p, --port     service port. [required]
   -m, --model    model file directory. [required]
-  -c, --cache    cache directory for URL detection results.
+  -c, --cache    cache directory for SQLite persistent URL detection results.
+  --cache-memory-size
+                 in-memory LRU cache max entries (0 disables memory cache). Default: 10000.
+  --cache-max-entries
+                 SQLite persistent cache max entries (0 unlimited). Default: 1000000.
+  --cache-ttl    cache entry TTL in seconds (0 never expires). Default: 0.
   -l, --log      log file directory.
   -d, --daemon   run daemon.
   --detect-worker-count
@@ -111,16 +117,16 @@ Optional arguments:
 - 运行示例
 
 ```bash
-# 运行（无缓存）
+# 运行（默认开启内存 LRU 缓存，不落盘）
 ./install/bin/qrcode_detect_server --port 9999 --model ./install/models
 
-# 运行（启用缓存）
+# 运行（开启内存 LRU + SQLite 持久化缓存）
 ./install/bin/qrcode_detect_server --port 9999 --model ./install/models --cache ./cache
 
 # 运行（指定批量 URL 检测线程数）
 ./install/bin/qrcode_detect_server --port 9999 --model ./install/models --detect-worker-count 16
 
-# 或通过环境变量配置缓存目录
+# 或通过环境变量配置 SQLite 持久化缓存目录
 export QRCODE_DETECT_CACHE_DIR=/path/to/cache
 ./install/bin/qrcode_detect_server --port 9999 --model ./install/models
 ```
@@ -153,7 +159,7 @@ export QRCODE_DETECT_CACHE_DIR=/path/to/cache
 | maxWindowSize | int | 0 | 滑动窗口最大边长，> 0 启用滑动窗口模式 |
 | overlapRatio | float | 0.2 | 滑动窗口重叠比例 |
 | stopOnFirst | bool | false | 仅在启用滑动窗口分割时生效，检出首个二维码后跳过剩余窗口（并发执行时命中窗口顺序不固定） |
-| cache | bool | false | 是否启用缓存，需要服务端配置缓存目录 |
+| cache | bool | false | 是否启用 URL 结果缓存（默认使用内存 LRU；配置缓存目录时同时使用 SQLite 持久化） |
 
 
 - 请求结果示例,当`values`不为空时则表示原图上包含了二维码.
@@ -195,9 +201,9 @@ curl --location 'http://127.0.0.1:9999/detect' \
 }'
 ```
 
-**注意：** 启用缓存需要满足以下条件：
-1. 服务端配置了 `-c/--cache` 参数或设置了 `QRCODE_DETECT_CACHE_DIR` 环境变量
-2. 请求中显式传入 `"cache": true`
+**注意：** 启用缓存说明：
+1. 请求中显式传入 `"cache": true` 即启用缓存（默认开启内存 LRU，容量由 `--cache-memory-size` 控制，默认 10000）
+2. 服务端配置 `-c/--cache` 参数或 `QRCODE_DETECT_CACHE_DIR` 环境变量后，同时启用 SQLite 持久化（WAL 模式，重启后仍可命中）
 
 - 通过图片base64
 
@@ -320,13 +326,16 @@ curl --location 'http://127.0.0.1:9999/detect_file' \
 
 #### 使用条件
 
-1. 服务端配置了 `-c/--cache` 参数或设置了 `QRCODE_DETECT_CACHE_DIR` 环境变量
-2. 请求中显式传入 `"cache": true`
+1. 请求中显式传入 `"cache": true`
+2. 未配置缓存目录时仅使用内存 LRU 缓存（`--cache-memory-size`，默认 `10000`，设为 `0` 禁用）
+3. 配置了 `-c/--cache` 或 `QRCODE_DETECT_CACHE_DIR` 时启用 SQLite 持久化（保存在 `<cacheDir>/url_cache.db`）
 
 #### 缓存机制
 
-- 缓存 key 由 URL + 检测器类型 + maxWindowSize + overlapRatio 的 MD5 值生成
-- 缓存文件保存为 JSON 格式，存储在配置的缓存目录中
+- 采用内存 LRU + SQLite（WAL 模式）两级缓存，读取优先命中内存，未命中时查询 SQLite 并回填内存
+- 缓存主键 `cache_key` 为 `url|type|maxWindowSize|overlapRatio`（窗口模式开启 `stopOnFirst` 时追加 `|1`）的 32 位 MD5，SQLite 表同时记录原始 `url` 与 JSON 格式 `request_params` 便于查库排查，并通过 `PRAGMA user_version` 管理表结构版本
+- 支持可选 TTL 过期（`--cache-ttl`，默认 `0` 表示永不过期）与 SQLite 条数上限清理（`--cache-max-entries`，默认 `1000000`，`0` 表示不限制）
+- 未检出二维码的 URL 也会缓存（SQLite 中 `result_json` 记为 `NULL`），避免重复下载和检测
 
 #### 使用示例
 

@@ -17,11 +17,14 @@
 
 namespace context {
 static Context *g_context = nullptr;
-Context::Context(const std::string model_dir, const std::string cache_dir, std::size_t detect_worker_count)
+Context::Context(const std::string model_dir, const handler::CacheConfig &cache_config, std::size_t detect_worker_count)
     : m_model_dir(model_dir)
-    , m_cache_dir(cache_dir)
-    , m_detect_worker_pool(std::make_unique<handler::OrderedWorkerPool>(detect_worker_count)) {
+    , m_cache_dir(cache_config.cacheDir)
+    , m_detect_worker_pool(std::make_unique<handler::OrderedWorkerPool>(detect_worker_count))
+    , m_url_result_cache(std::make_unique<handler::UrlResultCache>(cache_config)) {
 }
+
+Context::~Context() = default;
 
 Context *Context::Current() {
     return g_context;
@@ -35,15 +38,19 @@ std::size_t Context::DefaultDetectWorkerCount() {
 }
 
 std::string Context::GetModelDir() const {
-    return g_context->m_model_dir;
+    return m_model_dir;
 }
 
 std::string Context::GetCacheDir() const {
-    return g_context->m_cache_dir;
+    return m_cache_dir;
 }
 
 handler::OrderedWorkerPool &Context::GetDetectWorkerPool() const {
-    return *g_context->m_detect_worker_pool;
+    return *m_detect_worker_pool;
+}
+
+handler::UrlResultCache &Context::GetUrlResultCache() const {
+    return *m_url_result_cache;
 }
 
 std::shared_ptr<qrcode::detect::Detector> Context::GetDetector(qrcode::detect::DetectorType type) const {
@@ -59,11 +66,17 @@ std::shared_ptr<qrcode::detect::Detector> Context::GetDetector(qrcode::detect::D
     return cache[index];
 }
 
-void Context::Init(const std::string model_dir, const std::string cache_dir, std::size_t detect_worker_count) {
+void Context::Init(const std::string model_dir, const handler::CacheConfig &cache_config, std::size_t detect_worker_count) {
     if (detect_worker_count > 1) {
         qrcode::detect::Detector::setNumThreads(1);
     }
-    g_context = new Context(model_dir, cache_dir, detect_worker_count);
+    delete g_context;
+    g_context = new Context(model_dir, cache_config, detect_worker_count);
+}
+
+void Context::Shutdown() {
+    delete g_context;
+    g_context = nullptr;
 }
 
 };  // namespace context

@@ -23,6 +23,9 @@ find_package(argparse REQUIRED PATHS ${ARGPARSE_DIR} NO_DEFAULT_PATH)
 find_library(SPDLOG_LIB spdlog HINTS "${SPDLOG_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 message(STATUS "SPDLOG_LIB: ${SPDLOG_LIB}")
 
+find_library(SQLITE_LIB NAMES sqlite3 libsqlite3.a HINTS "${SQLITE_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+message(STATUS "SQLITE_LIB: ${SQLITE_LIB}")
+
 file(GLOB SRC_SRCS ./*.h ./*.hpp ./*.cpp)
 file(GLOB HANDLER_SRCS ./handler/*.hpp ./handler/*.cpp)
 
@@ -34,11 +37,13 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 ./
 ../libs
 ${LIBHV_DIR}/include
-${SPDLOG_DIR}/include)
+${SPDLOG_DIR}/include
+${SQLITE_DIR}/include)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE 
 ${HV_LIB}
 ${SPDLOG_LIB}
+${SQLITE_LIB}
 qrcode_detect_core
 argparse::argparse
 )
@@ -78,6 +83,32 @@ if(UNIX)
   target_link_libraries(${PROJECT_NAME}_ordered_worker_pool_test PRIVATE Threads::Threads)
 endif()
 add_test(NAME ${PROJECT_NAME}_ordered_worker_pool_test COMMAND ${PROJECT_NAME}_ordered_worker_pool_test)
+
+add_executable(${PROJECT_NAME}_url_result_cache_test
+  tests/url_result_cache_test.cpp
+  url_result_cache.cpp
+  handler/nlohmann_json_reponse_provide.cpp
+)
+target_include_directories(${PROJECT_NAME}_url_result_cache_test PRIVATE
+  ./
+  ../libs
+  ${LIBHV_DIR}/include
+  ${SPDLOG_DIR}/include
+  ${SQLITE_DIR}/include
+)
+target_link_libraries(${PROJECT_NAME}_url_result_cache_test PRIVATE
+  ${HV_LIB}
+  ${SPDLOG_LIB}
+  ${SQLITE_LIB}
+  qrcode_detect_core
+)
+if(UNIX)
+  target_link_libraries(${PROJECT_NAME}_url_result_cache_test PRIVATE Threads::Threads)
+  if(NOT APPLE)
+    target_link_libraries(${PROJECT_NAME}_url_result_cache_test PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+endif()
+add_test(NAME ${PROJECT_NAME}_url_result_cache_test COMMAND ${PROJECT_NAME}_url_result_cache_test)
 
 # 便于测试
 add_custom_command(TARGET ${PROJECT_NAME}

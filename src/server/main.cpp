@@ -157,7 +157,22 @@ int main(int argc, char *argv[]) {
         .help("model file directory.");
 
     program.add_argument("-c", "--cache")
-        .help("cache directory for URL detection results.");
+        .help("cache directory for SQLite persistent URL detection results.");
+
+    program.add_argument("--cache-memory-size")
+        .default_value(static_cast<std::size_t>(10000))
+        .scan<'i', std::size_t>()
+        .help("in-memory LRU cache max entries (0 disables memory cache).");
+
+    program.add_argument("--cache-max-entries")
+        .default_value(static_cast<std::size_t>(1000000))
+        .scan<'i', std::size_t>()
+        .help("SQLite persistent cache max entries (0 unlimited).");
+
+    program.add_argument("--cache-ttl")
+        .default_value(static_cast<int64_t>(0))
+        .scan<'i', int64_t>()
+        .help("cache entry TTL in seconds (0 never expires, default: 0).");
 
     program.add_argument("-l", "--log")
         .help("log file directory.");
@@ -207,13 +222,19 @@ int main(int argc, char *argv[]) {
     if (program.is_used("--log")) {
         log_dir = program.get<std::string>("--log");
     }
-    std::string cache_dir;
+    handler::CacheConfig cache_config;
     const char *env_cache_dir = std::getenv("QRCODE_DETECT_CACHE_DIR");
     if (env_cache_dir) {
-        cache_dir = env_cache_dir;
+        cache_config.cacheDir = env_cache_dir;
     }
     if (program.is_used("--cache")) {
-        cache_dir = program.get<std::string>("--cache");
+        cache_config.cacheDir = program.get<std::string>("--cache");
+    }
+    cache_config.memoryCapacity = program.get<std::size_t>("--cache-memory-size");
+    cache_config.diskMaxEntries = program.get<std::size_t>("--cache-max-entries");
+    cache_config.ttlSeconds = program.get<int64_t>("--cache-ttl");
+    if (cache_config.ttlSeconds < 0) {
+        cache_config.ttlSeconds = 0;
     }
     std::size_t detect_worker_count = program.get<std::size_t>("--detect-worker-count");
 
@@ -243,10 +264,16 @@ int main(int argc, char *argv[]) {
     signal(SIGQUIT, signal_exit_handler);
 
     setup_log(log_dir);
-    context::Context::Init(model_dir, cache_dir, detect_worker_count);
+    context::Context::Init(model_dir, cache_config, detect_worker_count);
 
     SPDLOG_INFO("start http server 0.0.0.0: {}", port);
     SPDLOG_INFO("detect worker count: {}", detect_worker_count);
+    SPDLOG_INFO("url cache: memory_size={} persistent={} dir='{}' max_entries={} ttl={}s",
+                cache_config.memoryCapacity,
+                context::Context::Current()->GetUrlResultCache().persistent() ? "true" : "false",
+                cache_config.cacheDir,
+                cache_config.diskMaxEntries,
+                cache_config.ttlSeconds);
 
     hlog_set_handler(libhv_log_handler);
 
@@ -257,6 +284,9 @@ int main(int argc, char *argv[]) {
     server->setPort(port);
     server->setThreadNum(4);
     server->run();
+    delete server;
+    server = nullptr;
+    context::Context::Shutdown();
     SPDLOG_INFO("stop http server 0.0.0.0: {}", port);
     if (!pidfile.empty()) {
         delete_pidfile(pidfile);
