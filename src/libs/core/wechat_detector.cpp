@@ -52,7 +52,13 @@ class WechatDetector::Implement {
         spdlog::stopwatch sw;
 
         cv::Mat grayImage;
-        cv::cvtColor(image, grayImage, cv::COLOR_BGR2GRAY);
+        if (image.channels() == 1) {
+            grayImage = image;
+        } else if (image.channels() == 4) {
+            cv::cvtColor(image, grayImage, cv::COLOR_BGRA2GRAY);
+        } else {
+            cv::cvtColor(image, grayImage, cv::COLOR_BGR2GRAY);
+        }
 
         std::vector<cv::Mat> points;
         std::vector<std::string> contents = detector->detectAndDecode(grayImage, points);

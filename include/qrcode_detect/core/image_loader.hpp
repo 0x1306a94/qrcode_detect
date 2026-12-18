@@ -23,6 +23,11 @@ class AutoBuffer;
 
 namespace detect {
 
+enum class ImageColorMode {
+    Color,
+    Grayscale,
+};
+
 class ImageLoader {
   public:
     ImageLoader() = delete;
@@ -30,24 +35,33 @@ class ImageLoader {
 
     /// Load image from base64 string
     /// @param base64_str base64 encoded image data
+    /// @param colorMode target color mode for decoding
     /// @return shared_ptr to cv::Mat, nullptr on failure
-    static std::shared_ptr<cv::Mat> fromBase64(const std::string &base64_str);
+    static std::shared_ptr<cv::Mat> fromBase64(const std::string &base64_str,
+                                               ImageColorMode colorMode = ImageColorMode::Color);
 
     /// Load image from buffer
     /// @param buffer image data buffer
+    /// @param colorMode target color mode for decoding
     /// @return shared_ptr to cv::Mat, nullptr on failure
-    static std::shared_ptr<cv::Mat> fromBuffer(const common::AutoBuffer &buffer);
+    static std::shared_ptr<cv::Mat> fromBuffer(const common::AutoBuffer &buffer,
+                                               ImageColorMode colorMode = ImageColorMode::Color);
 
     /// Load image from byte array
     /// @param bytes pointer to image data
     /// @param len data length
+    /// @param colorMode target color mode for decoding
     /// @return shared_ptr to cv::Mat, nullptr on failure
-    static std::shared_ptr<cv::Mat> fromBytes(const unsigned char *bytes, std::size_t len);
+    static std::shared_ptr<cv::Mat> fromBytes(const unsigned char *bytes,
+                                              std::size_t len,
+                                              ImageColorMode colorMode = ImageColorMode::Color);
 
     /// Load image from file path
     /// @param path image file path
+    /// @param colorMode target color mode for decoding
     /// @return shared_ptr to cv::Mat, nullptr on failure
-    static std::shared_ptr<cv::Mat> fromPath(const std::string &path);
+    static std::shared_ptr<cv::Mat> fromPath(const std::string &path,
+                                             ImageColorMode colorMode = ImageColorMode::Color);
 };
 
 }  // namespace detect

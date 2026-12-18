@@ -284,7 +284,11 @@ int main(int argc, char *argv[]) {
             return EXIT_SUCCESS;
         }
 
-        auto detector = qrcode::detect::DetectorFactory::Create(static_cast<qrcode::detect::DetectorType>(argType), model_dir);
+        auto detectorType = static_cast<qrcode::detect::DetectorType>(argType);
+        auto colorMode = detectorType == qrcode::detect::DetectorType::YoloV3
+                             ? qrcode::detect::ImageColorMode::Color
+                             : qrcode::detect::ImageColorMode::Grayscale;
+        auto detector = qrcode::detect::DetectorFactory::Create(detectorType, model_dir);
         // Wrap with sliding window detector if maxWindowSize > 0
         if (maxWindowSize > 0) {
             detector = std::make_shared<qrcode::detect::SlidingWindowDetector>(std::move(detector), maxWindowSize, overlapRatio);
@@ -297,7 +301,7 @@ int main(int argc, char *argv[]) {
                 std::cerr << "failed to load the network image" << std::endl;
                 return EXIT_SUCCESS;
             }
-            auto image = qrcode::detect::ImageLoader::fromBuffer(buffer);
+            auto image = qrcode::detect::ImageLoader::fromBuffer(buffer, colorMode);
             auto result = detector->detect(image);
             if (result) {
                 print_result(result.value());
@@ -311,7 +315,7 @@ int main(int argc, char *argv[]) {
         }
 
         try {
-            auto image = qrcode::detect::ImageLoader::fromPath(input);
+            auto image = qrcode::detect::ImageLoader::fromPath(input, colorMode);
             auto result = detector->detect(image);
             if (result) {
                 print_result(result.value());

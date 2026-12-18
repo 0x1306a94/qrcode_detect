@@ -202,6 +202,12 @@ class TaskTimingLogger {
     spdlog::stopwatch total_;
 };
 
+static qrcode::detect::ImageColorMode colorModeForDetector(qrcode::detect::DetectorType type) {
+    return type == qrcode::detect::DetectorType::YoloV3
+               ? qrcode::detect::ImageColorMode::Color
+               : qrcode::detect::ImageColorMode::Grayscale;
+}
+
 std::shared_ptr<qrcode::detect::Detector> DetectorFactory(qrcode::detect::DetectorType type,
                                                           const context::Context &ctx,
                                                           int maxWindowSize = 0,
@@ -294,7 +300,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     std::shared_ptr<cv::Mat> image;
                     {
                         ScopedTimer timer(logger.timings.decodeMs);
-                        image = qrcode::detect::ImageLoader::fromBuffer(buffer);
+                        image = qrcode::detect::ImageLoader::fromBuffer(buffer, colorModeForDetector(params.type));
                     }
 
                     if (!image) {
@@ -356,7 +362,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     std::shared_ptr<cv::Mat> image;
                     {
                         ScopedTimer timer(logger.timings.decodeMs);
-                        image = qrcode::detect::ImageLoader::fromBase64(*base64Items[index]);
+                        image = qrcode::detect::ImageLoader::fromBase64(*base64Items[index], colorModeForDetector(params.type));
                     }
 
                     if (!image) {
@@ -424,7 +430,7 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
     std::shared_ptr<cv::Mat> image;
     {
         ScopedTimer timer(logger.timings.decodeMs);
-        image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size());
+        image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size(), colorModeForDetector(type));
     }
 
     std::optional<qrcode::detect::Result> result;
