@@ -96,6 +96,9 @@ std::size_t image_from_url(std::string_view url, qrcode::common::AutoBuffer &buf
             return;
         if (state == HP_HEADERS_COMPLETE) {
             content_length = hv::from_string<size_t>(resp->GetHeader("Content-Length"));
+            if (content_length > 0 && content_length <= 64 * 1024 * 1024) {
+                buffer.Reserve(content_length);
+            }
         } else if (state == HP_BODY) {
             if (data && size) {
                 buffer.Append(data, size);

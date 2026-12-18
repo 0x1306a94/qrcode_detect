@@ -7,10 +7,13 @@
 
 #include <qrcode_detect/core/AutoBuffer.hpp>
 
+#include <algorithm>
+#include <limits>
+
 namespace qrcode {
 namespace common {
 AutoBuffer::AutoBuffer(size_t malloc_unitsize)
-    : m_malloc_unitsize(malloc_unitsize)
+    : m_malloc_unitsize(malloc_unitsize > 0 ? malloc_unitsize : 1)
     , m_capacity(0)
     , m_size(0) {
 }
@@ -57,12 +60,19 @@ AutoBuffer &AutoBuffer::operator=(AutoBuffer &&other) {
     return *this;
 }
 
+void AutoBuffer::Reserve(size_t capacity) {
+    grow(capacity);
+}
+
 void AutoBuffer::Append(const char *data, size_t size) {
-    if (size == 0) {
+    if (data == nullptr || size == 0) {
         return;
     }
     size_t new_capacity = m_size + size;
     grow(new_capacity);
+    if (m_ptr == nullptr || m_capacity < new_capacity) {
+        return;
+    }
     memcpy(m_ptr + m_size, data, size);
     m_size += size;
 }
@@ -87,27 +97,25 @@ const size_t AutoBuffer::size() const {
 void AutoBuffer::grow(size_t capacity) {
     size_t old_capacity = m_capacity;
     if (capacity > old_capacity) {
-
-        size_t final_capacity = ((capacity + m_malloc_unitsize - 1) / m_malloc_unitsize) * m_malloc_unitsize;
-        // std::cout << "old_capacity: " << old_capacity
-        //           << " new_capacity: " << capacity
-        //           << " final_capacity: " << final_capacity
-        //           << std::endl;
-        // if (m_ptr == nullptr) {
-        //     m_ptr = (char *)malloc(final_capacity);
-        //     memset(m_ptr, 0, final_capacity);
-        //     m_capacity = final_capacity;
-        //     return;
-        // }
+        size_t target_capacity = capacity;
+        if (old_capacity > 0 && old_capacity <= std::numeric_limits<size_t>::max() / 2) {
+            target_capacity = std::max(target_capacity, old_capacity * 2);
+        }
+        size_t remainder = target_capacity % m_malloc_unitsize;
+        size_t final_capacity = target_capacity;
+        if (remainder != 0) {
+            size_t pad = m_malloc_unitsize - remainder;
+            final_capacity = (target_capacity <= std::numeric_limits<size_t>::max() - pad) ? (target_capacity + pad) : target_capacity;
+        }
         char *new_ptr = (char *)realloc(m_ptr, final_capacity);
         if (new_ptr == NULL) {
             free(m_ptr);
             m_ptr = nullptr;
+            m_size = 0;
             m_capacity = 0;
             return;
         }
         m_ptr = new_ptr;
-        memset(m_ptr + old_capacity, 0, final_capacity - old_capacity);
         m_capacity = final_capacity;
     }
 }

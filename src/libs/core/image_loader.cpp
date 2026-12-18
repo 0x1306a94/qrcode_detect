@@ -10,6 +10,7 @@
 
 #include "base64.hpp"
 
+#include <limits>
 #include <opencv2/imgcodecs.hpp>
 
 namespace qrcode {
@@ -25,13 +26,7 @@ std::shared_ptr<cv::Mat> ImageLoader::fromBase64(const std::string &base64_str) 
         return nullptr;
     }
 
-    std::vector<uchar> data(decode_str.begin(), decode_str.end());
-    cv::Mat img = cv::imdecode(data, cv::IMREAD_COLOR);
-    if (img.empty()) {
-        return nullptr;
-    }
-
-    return std::make_shared<cv::Mat>(img);
+    return fromBytes(reinterpret_cast<const unsigned char *>(decode_str.data()), decode_str.size());
 }
 
 std::shared_ptr<cv::Mat> ImageLoader::fromBuffer(const common::AutoBuffer &buffer) {
@@ -39,27 +34,21 @@ std::shared_ptr<cv::Mat> ImageLoader::fromBuffer(const common::AutoBuffer &buffe
         return nullptr;
     }
 
-    std::vector<uchar> data(buffer.data(), buffer.data() + buffer.size());
-    cv::Mat img = cv::imdecode(data, cv::IMREAD_COLOR);
-    if (img.empty()) {
-        return nullptr;
-    }
-
-    return std::make_shared<cv::Mat>(img);
+    return fromBytes(reinterpret_cast<const unsigned char *>(buffer.data()), buffer.size());
 }
 
 std::shared_ptr<cv::Mat> ImageLoader::fromBytes(const unsigned char *bytes, std::size_t len) {
-    if (bytes == nullptr || len == 0) {
+    if (bytes == nullptr || len == 0 || len > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         return nullptr;
     }
 
-    std::vector<uchar> data(bytes, bytes + len);
-    cv::Mat img = cv::imdecode(data, cv::IMREAD_COLOR);
+    cv::Mat raw(1, static_cast<int>(len), CV_8UC1, const_cast<void *>(static_cast<const void *>(bytes)));
+    cv::Mat img = cv::imdecode(raw, cv::IMREAD_COLOR);
     if (img.empty()) {
         return nullptr;
     }
 
-    return std::make_shared<cv::Mat>(img);
+    return std::make_shared<cv::Mat>(std::move(img));
 }
 
 std::shared_ptr<cv::Mat> ImageLoader::fromPath(const std::string &path) {

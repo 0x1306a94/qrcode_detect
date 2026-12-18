@@ -398,14 +398,16 @@ int Detect::detect(const HttpContextPtr &ctx) {
 
 int Detect::detectFile(const HttpContextPtr &ctx) {
     const auto traceId = getOrCreateTraceId(ctx);
-    std::string content = ctx->request->GetFormData("file");
     qrcode::detect::DetectorType type = static_cast<qrcode::detect::DetectorType>(ctx->request->Get<int>("type", 1));
     int maxWindowSize = ctx->request->Get<int>("maxWindowSize", 0);
     float overlapRatio = ctx->request->Get<float>("overlapRatio", 0.2f);
-    if (content.empty()) {
+    const auto &form = ctx->request->GetForm();
+    auto iter = form.find("file");
+    if (iter == form.end() || iter->second.content.empty()) {
         SPDLOG_ERROR("[traceId={}] file empty", traceId);
         return SendFail(ctx, 400, "file empty");
     }
+    const std::string &content = iter->second.content;
     TaskTimingLogger logger(traceId, "file", "");
 
     std::shared_ptr<qrcode::detect::Detector> detector;

@@ -18,13 +18,15 @@ namespace common {
 class AutoBuffer {
   public:
   public:
-    explicit AutoBuffer(size_t malloc_unitsize = 128);
+    explicit AutoBuffer(size_t malloc_unitsize = 4096);
 
     ~AutoBuffer();
 
     AutoBuffer(AutoBuffer &&other) noexcept;
 
     AutoBuffer &operator=(AutoBuffer &&other);
+
+    void Reserve(size_t capacity);
 
     void Append(const char *data, size_t size);
 
