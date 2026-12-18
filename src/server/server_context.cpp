@@ -60,6 +60,9 @@ std::shared_ptr<qrcode::detect::Detector> Context::GetDetector(qrcode::detect::D
 }
 
 void Context::Init(const std::string model_dir, const std::string cache_dir, std::size_t detect_worker_count) {
+    if (detect_worker_count > 1) {
+        qrcode::detect::Detector::setNumThreads(1);
+    }
     g_context = new Context(model_dir, cache_dir, detect_worker_count);
 }
 

@@ -31,6 +31,8 @@ class Detector {
     /// Detect QR codes from shared_ptr<cv::Mat>
     std::optional<Result> detect(std::shared_ptr<cv::Mat> image, const std::string &traceId = "");
 
+    static void setNumThreads(int threads);
+
   protected:
     /// Actual detection implementation, to be overridden by subclasses
     virtual std::optional<Result> detectImpl(const cv::Mat &image, const std::string &traceId) = 0;

@@ -23,5 +23,9 @@ std::optional<Result> Detector::detect(std::shared_ptr<cv::Mat> image, const std
     return detectImpl(*image, traceId);
 }
 
+void Detector::setNumThreads(int threads) {
+    cv::setNumThreads(threads);
+}
+
 }  // namespace detect
 };  // namespace qrcode
