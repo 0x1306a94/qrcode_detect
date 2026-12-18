@@ -243,8 +243,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     const std::string &cacheDir,
     bool useCache) {
     struct ImageTaskSlice {
-        std::size_t startTaskIndex = 0;
-        std::size_t taskCount = 0;
+        std::vector<std::size_t> taskIndices;
         bool windowed = false;
     };
 
@@ -262,7 +261,10 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     };
 
     std::vector<ImageTaskSlice> slices(preparedItems.size());
-    std::vector<FlatWindowTask> windowTasks;
+    std::vector<std::vector<qrcode::detect::Rect>> perImageWindows(preparedItems.size());
+    std::vector<std::size_t> perImageTaskCounts(preparedItems.size(), 0);
+    std::size_t maxTasksPerImage = 0;
+    std::size_t totalTasks = 0;
 
     for (std::size_t imageIndex = 0; imageIndex < preparedItems.size(); ++imageIndex) {
         const auto &item = preparedItems[imageIndex];
@@ -271,17 +273,33 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
         }
 
         auto windows = qrcode::detect::SlidingWindowDetector::CalculateWindows(item.image, maxWindowSize, overlapRatio);
-        slices[imageIndex].startTaskIndex = windowTasks.size();
         if (!windows.empty()) {
             slices[imageIndex].windowed = true;
-            slices[imageIndex].taskCount = windows.size();
-            for (const auto &window : windows) {
-                windowTasks.push_back(FlatWindowTask{item.image, window});
-            }
+            perImageTaskCounts[imageIndex] = windows.size();
+            perImageWindows[imageIndex] = std::move(windows);
         } else {
             slices[imageIndex].windowed = false;
-            slices[imageIndex].taskCount = 1;
-            windowTasks.push_back(FlatWindowTask{item.image, std::nullopt});
+            perImageTaskCounts[imageIndex] = 1;
+        }
+        slices[imageIndex].taskIndices.reserve(perImageTaskCounts[imageIndex]);
+        maxTasksPerImage = std::max(maxTasksPerImage, perImageTaskCounts[imageIndex]);
+        totalTasks += perImageTaskCounts[imageIndex];
+    }
+
+    std::vector<FlatWindowTask> windowTasks;
+    windowTasks.reserve(totalTasks);
+    for (std::size_t windowIndex = 0; windowIndex < maxTasksPerImage; ++windowIndex) {
+        for (std::size_t imageIndex = 0; imageIndex < preparedItems.size(); ++imageIndex) {
+            if (windowIndex >= perImageTaskCounts[imageIndex]) {
+                continue;
+            }
+            const auto &item = preparedItems[imageIndex];
+            slices[imageIndex].taskIndices.push_back(windowTasks.size());
+            if (slices[imageIndex].windowed) {
+                windowTasks.push_back(FlatWindowTask{item.image, perImageWindows[imageIndex][windowIndex]});
+            } else {
+                windowTasks.push_back(FlatWindowTask{item.image, std::nullopt});
+            }
         }
     }
 
@@ -323,7 +341,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     for (std::size_t imageIndex = 0; imageIndex < preparedItems.size(); ++imageIndex) {
         auto &item = preparedItems[imageIndex];
         const auto &slice = slices[imageIndex];
-        if (slice.taskCount == 0) {
+        if (slice.taskIndices.empty()) {
             results.push_back(item.immediateResult.has_value() ? std::move(*item.immediateResult) : qrcode::detect::Result(0u));
             item.logger.reset();
             continue;
@@ -334,8 +352,8 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
         auto minDetectStart = std::chrono::steady_clock::time_point::max();
         auto maxDetectEnd = std::chrono::steady_clock::time_point::min();
 
-        for (std::size_t offset = 0; offset < slice.taskCount; ++offset) {
-            const auto &outcome = taskOutcomes[slice.startTaskIndex + offset];
+        for (std::size_t taskIndex : slice.taskIndices) {
+            const auto &outcome = taskOutcomes[taskIndex];
             maxCreateDetectorMs = std::max(maxCreateDetectorMs, outcome.createDetectorMs);
             if (!outcome.detectorValid) {
                 allDetectorsValid = false;
@@ -360,9 +378,9 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
         if (slice.windowed) {
             spdlog::stopwatch mergeSw;
             std::vector<qrcode::detect::Result> windowResults;
-            windowResults.reserve(slice.taskCount);
-            for (std::size_t offset = 0; offset < slice.taskCount; ++offset) {
-                auto &outcome = taskOutcomes[slice.startTaskIndex + offset];
+            windowResults.reserve(slice.taskIndices.size());
+            for (std::size_t taskIndex : slice.taskIndices) {
+                auto &outcome = taskOutcomes[taskIndex];
                 if (outcome.result.has_value()) {
                     windowResults.push_back(std::move(*outcome.result));
                 }
@@ -370,7 +388,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
             finalResult = qrcode::detect::SlidingWindowDetector::MergeResults(std::move(windowResults));
             mergeMs = duration_cast<milliseconds>(mergeSw.elapsed()).count();
         } else {
-            finalResult = std::move(taskOutcomes[slice.startTaskIndex].result);
+            finalResult = std::move(taskOutcomes[slice.taskIndices.front()].result);
         }
 
         if (item.logger) {
