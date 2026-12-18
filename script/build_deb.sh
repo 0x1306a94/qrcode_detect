@@ -4,10 +4,13 @@ set -e
 
 CUR_DIR=$PWD
 
-DEB_VERSION="1.1.0"
-DEB_NAME="qrcode-detect-${DEB_VERSION}-amd64.deb"
-
 GIT_ROOT_DIR=$(realpath $(dirname $(dirname $0)))
+DEB_VERSION=$(tr -d '[:space:]' < "${GIT_ROOT_DIR}/VERSION")
+if ! printf '%s\n' "${DEB_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "Invalid VERSION format: '${DEB_VERSION}', expected MAJOR.MINOR.PATCH" >&2
+    exit 1
+fi
+DEB_NAME="qrcode-detect-${DEB_VERSION}-amd64.deb"
 BUILD_WORK_DIR=$GIT_ROOT_DIR/build_deb_work
 CMAKE_BUILD_DIR=$BUILD_WORK_DIR/cmake_build
 CMAKE_INSTALL_DIR=$BUILD_WORK_DIR/cmake_install

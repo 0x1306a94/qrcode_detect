@@ -3,7 +3,8 @@ LABEL MAINTAINER=onyxes_accent_0a@icloud.com
 
 WORKDIR /root
 
-ADD ./qrcode_detect.tar.gz /opt/qrcode_detect
+ARG VERSION
+ADD ./qrcode_detect-${VERSION}.tar.gz /opt/qrcode_detect
 
 EXPOSE 9999
 
