@@ -8,17 +8,13 @@
 #ifndef image_downloader_hpp
 #define image_downloader_hpp
 
+#include <cstddef>
+#include <string>
 #include <string_view>
 
 namespace qrcode {
-namespace common {
-class AutoBuffer;
-};
-};  // namespace qrcode
-
-namespace qrcode {
 namespace download {
-std::size_t image_from_url(std::string_view url, common::AutoBuffer &buffer);
+std::size_t image_from_url(std::string_view url, std::string &body);
 };
 }  // namespace qrcode
 

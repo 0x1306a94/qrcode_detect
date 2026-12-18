@@ -7,41 +7,55 @@
 
 #include "image_downloader.hpp"
 
-#include <qrcode_detect/core/AutoBuffer.hpp>
+#include <hv/HttpClient.h>
 
-#include <hv/requests.h>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <utility>
 
 namespace qrcode {
 namespace download {
-std::size_t image_from_url(std::string_view url, common::AutoBuffer &buffer) {
-    requests::Request req(new HttpRequest);
-    req->method = HTTP_GET;
-    req->url = url;
-    req->timeout = 10;  // 1h
-    size_t content_length = 0;
-    size_t received_bytes = 0;
-    req->http_cb = [&buffer, &content_length, &received_bytes](HttpMessage *resp, http_parser_state state, const char *data, size_t size) {
-        if (!resp->headers["Location"].empty()) {
-            return;
-        }
-        if (state == HP_HEADERS_COMPLETE) {
-            content_length = hv::from_string<size_t>(resp->GetHeader("Content-Length"));
-            if (content_length > 0 && content_length <= 64 * 1024 * 1024) {
-                buffer.Reserve(content_length);
-            }
-        } else if (state == HP_BODY) {
-            if (data && size) {
-                buffer.Append(data, size);
-                received_bytes += size;
-            }
-        }
+std::size_t image_from_url(std::string_view url, std::string &body) {
+    body.clear();
+
+    struct CompletionState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        HttpResponsePtr resp;
     };
 
-    auto resp = requests::request(req);
-    if (resp == NULL || resp->status_code != 200) {
+    constexpr int kTimeoutSeconds = 10;
+    HttpRequestPtr req = std::make_shared<HttpRequest>();
+    req->method = HTTP_GET;
+    req->url = std::string(url);
+    req->timeout = kTimeoutSeconds;
+    req->headers["Connection"] = "keep-alive";
+
+    auto state = std::make_shared<CompletionState>();
+    int ret = http_client_send_async(req, [state](const HttpResponsePtr &resp) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->resp = resp;
+        state->done = true;
+        state->cv.notify_one();
+    });
+    if (ret != 0) {
         return 0;
     }
-    return received_bytes;
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if (!state->cv.wait_for(lock, std::chrono::seconds(kTimeoutSeconds + 5), [&state]() { return state->done; })) {
+        return 0;
+    }
+
+    if (!state->resp || state->resp->status_code != HTTP_STATUS_OK || state->resp->body.empty()) {
+        return 0;
+    }
+
+    body = std::move(state->resp->body);
+    return body.size();
 }
 };  // namespace download
 };  // namespace qrcode

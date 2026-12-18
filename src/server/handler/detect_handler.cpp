@@ -29,7 +29,6 @@
 #include "../reqparmas.hpp"
 #include "../server_context.hpp"
 
-#include <qrcode_detect/core/AutoBuffer.hpp>
 #include <qrcode_detect/core/detect_result.hpp>
 #include <qrcode_detect/core/detector.hpp>
 #include <qrcode_detect/core/image_loader.hpp>
@@ -464,11 +463,11 @@ int Detect::detect(const HttpContextPtr &ctx) {
                             }
                         }
 
-                        qrcode::common::AutoBuffer buffer;
+                        std::string body;
                         std::size_t size = 0;
                         {
                             ScopedTimer timer(logger->timings.downloadMs);
-                            size = qrcode::download::image_from_url(url, buffer);
+                            size = qrcode::download::image_from_url(url, body);
                         }
 
                         if (size == 0) {
@@ -479,7 +478,10 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         std::shared_ptr<cv::Mat> image;
                         {
                             ScopedTimer timer(logger->timings.decodeMs);
-                            image = qrcode::detect::ImageLoader::fromBuffer(buffer, colorModeForDetector(params.type));
+                            image = qrcode::detect::ImageLoader::fromBytes(
+                                reinterpret_cast<const unsigned char *>(body.data()),
+                                body.size(),
+                                colorModeForDetector(params.type));
                         }
 
                         if (!image) {
@@ -528,11 +530,11 @@ int Detect::detect(const HttpContextPtr &ctx) {
                         }
                     }
 
-                    qrcode::common::AutoBuffer buffer;
+                    std::string body;
                     std::size_t size = 0;
                     {
                         ScopedTimer timer(logger.timings.downloadMs);
-                        size = qrcode::download::image_from_url(url, buffer);
+                        size = qrcode::download::image_from_url(url, body);
                     }
 
                     if (size == 0) {
@@ -543,7 +545,10 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     std::shared_ptr<cv::Mat> image;
                     {
                         ScopedTimer timer(logger.timings.decodeMs);
-                        image = qrcode::detect::ImageLoader::fromBuffer(buffer, colorModeForDetector(params.type));
+                        image = qrcode::detect::ImageLoader::fromBytes(
+                            reinterpret_cast<const unsigned char *>(body.data()),
+                            body.size(),
+                            colorModeForDetector(params.type));
                     }
 
                     if (!image) {
