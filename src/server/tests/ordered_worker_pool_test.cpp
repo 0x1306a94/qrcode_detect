@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -99,11 +101,48 @@ void testExceptionPropagation() {
             "pool should remain usable after task exception");
 }
 
+void testSubmit() {
+    handler::OrderedWorkerPool pool(4);
+    constexpr std::size_t taskCount = 16;
+    const auto callerThreadId = std::this_thread::get_id();
+
+    std::mutex mutex;
+    std::condition_variable doneCondition;
+    std::size_t completedCount = 0;
+    std::atomic<std::size_t> sum(0);
+    std::atomic<std::size_t> offloadedCount(0);
+
+    for (std::size_t index = 1; index <= taskCount; ++index) {
+        pool.submit([&, index]() {
+            if (std::this_thread::get_id() != callerThreadId) {
+                offloadedCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            sum.fetch_add(index, std::memory_order_relaxed);
+
+            std::lock_guard<std::mutex> lock(mutex);
+            if (++completedCount == taskCount) {
+                doneCondition.notify_one();
+            }
+        });
+    }
+
+    std::unique_lock<std::mutex> lock(mutex);
+    const bool finished = doneCondition.wait_for(
+        lock,
+        std::chrono::seconds(5),
+        [&]() { return completedCount == taskCount; });
+
+    require(finished, "all submitted tasks should complete before timeout");
+    require(sum.load() == (taskCount * (taskCount + 1)) / 2, "submitted task sum mismatch");
+    require(offloadedCount.load() == taskCount, "submitted tasks should run on worker threads");
+}
+
 }  // namespace
 
 int main() {
     testPreservesOrder();
     testConcurrentStress();
     testExceptionPropagation();
+    testSubmit();
     return 0;
 }

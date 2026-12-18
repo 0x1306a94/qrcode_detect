@@ -693,8 +693,6 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
         SPDLOG_ERROR("[traceId={}] file empty", traceId);
         return SendFail(ctx, 400, "file empty");
     }
-    const std::string &content = iter->second.content;
-    TaskTimingLogger logger(traceId, "file", "");
 
     auto currentContext = context::Context::Current();
     if (!currentContext) {
@@ -702,12 +700,15 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
         return SendFail(ctx, 500, "context not initialized");
     }
 
+    if (type < qrcode::detect::DetectorType::Wechat || type > qrcode::detect::DetectorType::ZBar) {
+        SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
+        auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
+        return SendFail(ctx, 400, msg);
+    }
+
     if (maxWindowSize > 0) {
-        if (type < qrcode::detect::DetectorType::Wechat || type > qrcode::detect::DetectorType::ZBar) {
-            SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
-            auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
-            return SendFail(ctx, 400, msg);
-        }
+        const std::string &content = iter->second.content;
+        TaskTimingLogger logger(traceId, "file", "");
 
         std::shared_ptr<cv::Mat> image;
         {
@@ -788,31 +789,52 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
         return SendSuccess(ctx, qrcode::detect::Result(0));
     }
 
-    std::shared_ptr<qrcode::detect::Detector> detector;
-    {
-        ScopedTimer timer(logger.timings.createDetectorMs);
-        detector = DetectorFactory(type, *currentContext, maxWindowSize, overlapRatio);
-    }
-    if (!detector) {
-        SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
-        auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
-        return SendFail(ctx, 400, msg);
-    }
+    const std::string *fileContentPtr = &iter->second.content;
+    try {
+        currentContext->GetDetectWorkerPool().submit(
+            [ctx, currentContext, traceId, type, fileContentPtr]() {
+                try {
+                    TaskTimingLogger logger(traceId, "file", "");
 
-    std::shared_ptr<cv::Mat> image;
-    {
-        ScopedTimer timer(logger.timings.decodeMs);
-        image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size(), colorModeForDetector(type));
-    }
+                    std::shared_ptr<cv::Mat> image;
+                    {
+                        ScopedTimer timer(logger.timings.decodeMs);
+                        image = qrcode::detect::ImageLoader::fromBytes(
+                            reinterpret_cast<const unsigned char *>(fileContentPtr->data()),
+                            fileContentPtr->size(),
+                            colorModeForDetector(type));
+                    }
 
-    std::optional<qrcode::detect::Result> result;
-    {
-        ScopedTimer timer(logger.timings.detectMs);
-        result = detector->detect(image, traceId);
+                    std::shared_ptr<qrcode::detect::Detector> detector;
+                    {
+                        ScopedTimer timer(logger.timings.createDetectorMs);
+                        detector = DetectorFactory(type, *currentContext);
+                    }
+                    if (!detector) {
+                        SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
+                        auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
+                        SendFail(ctx, 400, msg);
+                        return;
+                    }
+
+                    std::optional<qrcode::detect::Result> result;
+                    {
+                        ScopedTimer timer(logger.timings.detectMs);
+                        result = detector->detect(image, traceId);
+                    }
+                    SendSuccess(ctx, result ? result.value() : qrcode::detect::Result(0));
+                } catch (const std::exception &err) {
+                    SPDLOG_ERROR("[traceId={}] {}", traceId, err.what());
+                    SendFail(ctx, 500, err.what());
+                } catch (...) {
+                    SPDLOG_ERROR("[traceId={}] unknown error", traceId);
+                    SendFail(ctx, 500, "unknown error");
+                }
+            });
+    } catch (const std::exception &err) {
+        SPDLOG_ERROR("[traceId={}] {}", traceId, err.what());
+        return SendFail(ctx, 500, err.what());
     }
-    if (result) {
-        return SendSuccess(ctx, result.value());
-    }
-    return SendSuccess(ctx, qrcode::detect::Result(0));
+    return HTTP_STATUS_UNFINISHED;
 }
 };  // namespace handler

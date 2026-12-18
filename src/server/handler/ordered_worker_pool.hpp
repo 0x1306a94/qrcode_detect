@@ -42,6 +42,17 @@ class OrderedWorkerPool {
         }
     }
 
+    void submit(std::function<void()> task) {
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            if (m_stopped) {
+                throw std::runtime_error("ordered worker pool stopped");
+            }
+            m_tasks.push(std::move(task));
+        }
+        m_queueCondition.notify_one();
+    }
+
     template <typename Task>
     auto run(std::size_t taskCount, Task task)
         -> std::vector<std::invoke_result_t<Task, std::size_t>> {
