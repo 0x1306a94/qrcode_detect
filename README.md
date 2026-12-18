@@ -56,6 +56,7 @@ qrcode_detect_cli detect --model VAR --type VAR --input VAR [--display] [--maxWi
 | --display | 显示检测结果框 |
 | --maxWindowSize | 滑动窗口最大边长，> 0 启用滑动窗口模式 |
 | --overlapRatio | 滑动窗口重叠比例，默认 0.2 |
+| --stopOnFirst | 仅在启用滑动窗口分割时生效，检出首个二维码后跳过剩余窗口 |
 
 ```bash
 # 检测本地图片
@@ -151,6 +152,7 @@ export QRCODE_DETECT_CACHE_DIR=/path/to/cache
 | base64 | array | - | 图片 base64 数组 |
 | maxWindowSize | int | 0 | 滑动窗口最大边长，> 0 启用滑动窗口模式 |
 | overlapRatio | float | 0.2 | 滑动窗口重叠比例 |
+| stopOnFirst | bool | false | 仅在启用滑动窗口分割时生效，检出首个二维码后跳过剩余窗口（并发执行时命中窗口顺序不固定） |
 | cache | bool | false | 是否启用缓存，需要服务端配置缓存目录 |
 
 
@@ -234,6 +236,7 @@ curl --location 'http://127.0.0.1:9999/health'
 | --- | --- | --- | --- |
 | maxWindowSize | int | 0 | 滑动窗口的最大边长。设置为 > 0 时启用滑动窗口模式，0 或不设置则禁用 |
 | overlapRatio | float | 0.2 | 相邻窗口之间的重叠比例，范围 0.0-1.0，推荐 0.2 (20%) |
+| stopOnFirst | bool | false | 仅在发生滑动窗口分割时生效。设为 `true` 时，任一窗口检出二维码后跳过尚未执行的剩余窗口（适用于只需判断是否存在二维码的场景） |
 
 #### 使用示例
 

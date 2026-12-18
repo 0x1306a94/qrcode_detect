@@ -16,7 +16,10 @@ struct Rect;
 
 class SlidingWindowDetector : public Detector {
   public:
-    explicit SlidingWindowDetector(std::shared_ptr<Detector> detector, int maxWindowSize = 1280, float overlapRatio = 0.2f);
+    explicit SlidingWindowDetector(std::shared_ptr<Detector> detector,
+                                   int maxWindowSize = 1280,
+                                   float overlapRatio = 0.2f,
+                                   bool stopOnFirst = false);
     ~SlidingWindowDetector() override;
 
     /// Calculate sliding window positions (static method for external use)
@@ -47,6 +50,7 @@ class SlidingWindowDetector : public Detector {
     std::shared_ptr<Detector> detector_;
     int maxWindowSize_;
     float overlapRatio_;
+    bool stopOnFirst_;
 };
 
 }  // namespace detect

@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -52,8 +53,15 @@ using std::chrono::milliseconds;
 namespace handler {
 
 // Simple hash function for cache key
-static std::string computeCacheKey(const std::string &url, int type, int maxWindowSize, float overlapRatio) {
+static std::string computeCacheKey(const std::string &url,
+                                   int type,
+                                   int maxWindowSize,
+                                   float overlapRatio,
+                                   bool stopOnFirst = false) {
     std::string data = url + "|" + std::to_string(type) + "|" + std::to_string(maxWindowSize) + "|" + std::to_string(overlapRatio);
+    if (maxWindowSize > 0 && stopOnFirst) {
+        data += "|1";
+    }
 
     // Use MD5 for cache key
     MD5 md5;
@@ -239,6 +247,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     qrcode::detect::DetectorType type,
     int maxWindowSize,
     float overlapRatio,
+    bool stopOnFirst,
     const std::string &traceId,
     const std::string &cacheDir,
     bool useCache) {
@@ -248,6 +257,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
     };
 
     struct FlatWindowTask {
+        std::size_t imageIndex = 0;
         std::shared_ptr<cv::Mat> image;
         std::optional<qrcode::detect::Rect> window;
     };
@@ -258,6 +268,7 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
         std::chrono::steady_clock::time_point detectStart;
         std::chrono::steady_clock::time_point detectEnd;
         bool detectorValid = false;
+        bool skipped = false;
     };
 
     std::vector<ImageTaskSlice> slices(preparedItems.size());
@@ -296,11 +307,16 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
             const auto &item = preparedItems[imageIndex];
             slices[imageIndex].taskIndices.push_back(windowTasks.size());
             if (slices[imageIndex].windowed) {
-                windowTasks.push_back(FlatWindowTask{item.image, perImageWindows[imageIndex][windowIndex]});
+                windowTasks.push_back(FlatWindowTask{imageIndex, item.image, perImageWindows[imageIndex][windowIndex]});
             } else {
-                windowTasks.push_back(FlatWindowTask{item.image, std::nullopt});
+                windowTasks.push_back(FlatWindowTask{imageIndex, item.image, std::nullopt});
             }
         }
+    }
+
+    auto imageFound = std::make_unique<std::atomic<bool>[]>(preparedItems.size());
+    for (std::size_t i = 0; i < preparedItems.size(); ++i) {
+        imageFound[i].store(false, std::memory_order_relaxed);
     }
 
     std::vector<WindowTaskOutcome> taskOutcomes;
@@ -310,6 +326,13 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
             [&](std::size_t taskIndex) {
                 WindowTaskOutcome outcome;
                 const auto &task = windowTasks[taskIndex];
+
+                if (stopOnFirst && task.window.has_value() &&
+                    imageFound[task.imageIndex].load(std::memory_order_relaxed)) {
+                    outcome.detectorValid = true;
+                    outcome.skipped = true;
+                    return outcome;
+                }
 
                 std::shared_ptr<qrcode::detect::Detector> detector;
                 {
@@ -327,6 +350,9 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
                 outcome.detectStart = std::chrono::steady_clock::now();
                 if (task.window.has_value()) {
                     outcome.result = qrcode::detect::SlidingWindowDetector::DetectWindow(*detector, task.image, *task.window, traceId);
+                    if (stopOnFirst && outcome.result.has_value() && !outcome.result->values.empty()) {
+                        imageFound[task.imageIndex].store(true, std::memory_order_relaxed);
+                    }
                 } else {
                     outcome.result = detector->detect(task.image, traceId);
                 }
@@ -354,6 +380,9 @@ static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
 
         for (std::size_t taskIndex : slice.taskIndices) {
             const auto &outcome = taskOutcomes[taskIndex];
+            if (outcome.skipped) {
+                continue;
+            }
             maxCreateDetectorMs = std::max(maxCreateDetectorMs, outcome.createDetectorMs);
             if (!outcome.detectorValid) {
                 allDetectorsValid = false;
@@ -472,7 +501,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                             bool hit = false;
                             {
                                 ScopedTimer timer(logger->timings.cacheLookupMs);
-                                cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio);
+                                cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio, params.stopOnFirst);
                                 hit = loadCache(cacheDir, cacheKey, traceId, cachedResult);
                             }
                             if (hit) {
@@ -516,6 +545,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     params.type,
                     params.maxWindowSize,
                     params.overlapRatio,
+                    params.stopOnFirst,
                     traceId,
                     cacheDir,
                     useCache);
@@ -646,6 +676,7 @@ int Detect::detect(const HttpContextPtr &ctx) {
                     params.type,
                     params.maxWindowSize,
                     params.overlapRatio,
+                    params.stopOnFirst,
                     traceId,
                     "",
                     false);
@@ -705,6 +736,7 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
     qrcode::detect::DetectorType type = static_cast<qrcode::detect::DetectorType>(ctx->request->Get<int>("type", 1));
     int maxWindowSize = ctx->request->Get<int>("maxWindowSize", 0);
     float overlapRatio = ctx->request->Get<float>("overlapRatio", 0.2f);
+    bool stopOnFirst = ctx->request->Get<bool>("stopOnFirst", false);
     const auto &form = ctx->request->GetForm();
     auto iter = form.find("file");
     if (iter == form.end() || iter->second.content.empty()) {
@@ -746,10 +778,14 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
                 uint64_t maxCreateDetectorMs = 0;
                 {
                     ScopedTimer timer(logger.timings.detectMs);
+                    std::atomic<bool> found(false);
                     auto windowOutcomes = currentContext->GetDetectWorkerPool().run(
                         windows.size(),
                         [&](std::size_t index) {
                             FileWindowOutcome outcome;
+                            if (stopOnFirst && found.load(std::memory_order_relaxed)) {
+                                return outcome;
+                            }
                             std::shared_ptr<qrcode::detect::Detector> detector;
                             {
                                 spdlog::stopwatch sw;
@@ -760,6 +796,9 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
                                 return outcome;
                             }
                             outcome.result = qrcode::detect::SlidingWindowDetector::DetectWindow(*detector, image, windows[index], traceId);
+                            if (stopOnFirst && outcome.result.has_value() && !outcome.result->values.empty()) {
+                                found.store(true, std::memory_order_relaxed);
+                            }
                             return outcome;
                         });
 

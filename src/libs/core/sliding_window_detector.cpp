@@ -40,10 +40,14 @@ std::vector<int> CalculateStarts(int imageSize, int windowSize, int stepSize) {
 
 }  // namespace
 
-SlidingWindowDetector::SlidingWindowDetector(std::shared_ptr<Detector> detector, int maxWindowSize, float overlapRatio)
+SlidingWindowDetector::SlidingWindowDetector(std::shared_ptr<Detector> detector,
+                                             int maxWindowSize,
+                                             float overlapRatio,
+                                             bool stopOnFirst)
     : detector_(std::move(detector))
     , maxWindowSize_(maxWindowSize)
-    , overlapRatio_(overlapRatio) {
+    , overlapRatio_(overlapRatio)
+    , stopOnFirst_(stopOnFirst) {
 }
 
 SlidingWindowDetector::~SlidingWindowDetector() = default;
@@ -203,7 +207,11 @@ std::optional<Result> SlidingWindowDetector::detectImpl(const cv::Mat &image, co
     for (const auto &window : windows) {
         auto windowResult = DetectWindowMat(*detector_, image, window, traceId);
         if (windowResult) {
+            const bool foundQr = !windowResult->values.empty();
             windowResults.push_back(std::move(*windowResult));
+            if (stopOnFirst_ && foundQr) {
+                break;
+            }
         }
     }
 

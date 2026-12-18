@@ -36,6 +36,10 @@ void from_json(const nlohmann::json &j, reqparmas::DetectRequest &request) {
         request.overlapRatio = j["overlapRatio"].get<float>();
     }
 
+    if (j.contains("stopOnFirst") && j["stopOnFirst"].is_boolean()) {
+        request.stopOnFirst = j["stopOnFirst"].get<bool>();
+    }
+
     // Cache control
     if (j.contains("cache") && j["cache"].is_boolean()) {
         request.cache = j["cache"].get<bool>();

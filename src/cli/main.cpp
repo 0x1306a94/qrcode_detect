@@ -210,6 +210,11 @@ int main(int argc, char *argv[]) {
         .default_value(0.2f)
         .help("sliding window overlap ratio, 0.0-1.0, default 0.2.");
 
+    detect_cmd.add_argument("--stopOnFirst")
+        .default_value(false)
+        .implicit_value(true)
+        .help("stop scanning remaining sliding windows once a QR code is detected (only effective when --maxWindowSize > 0).");
+
     auto &detect_verbosity_group = detect_cmd.add_mutually_exclusive_group();
     detect_verbosity_group.add_argument("-V")
         .action([&](const auto &) {
@@ -278,6 +283,7 @@ int main(int argc, char *argv[]) {
         bool display = detect_cmd.is_used("--display");
         int maxWindowSize = detect_cmd.get<int>("--maxWindowSize");
         float overlapRatio = detect_cmd.get<float>("--overlapRatio");
+        bool stopOnFirst = detect_cmd.get<bool>("--stopOnFirst");
 
         if (argType < static_cast<int>(qrcode::detect::DetectorType::Wechat) || argType > static_cast<int>(qrcode::detect::DetectorType::ZBar)) {
             std::cerr << "type parameter is invalid." << std::endl;
@@ -291,7 +297,7 @@ int main(int argc, char *argv[]) {
         auto detector = qrcode::detect::DetectorFactory::Create(detectorType, model_dir);
         // Wrap with sliding window detector if maxWindowSize > 0
         if (maxWindowSize > 0) {
-            detector = std::make_shared<qrcode::detect::SlidingWindowDetector>(std::move(detector), maxWindowSize, overlapRatio);
+            detector = std::make_shared<qrcode::detect::SlidingWindowDetector>(std::move(detector), maxWindowSize, overlapRatio, stopOnFirst);
         }
 
         if (input.find("https://") != std::string::npos || input.find("http://") != std::string::npos) {
