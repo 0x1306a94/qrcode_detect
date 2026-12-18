@@ -1,7 +1,6 @@
 #ifndef ordered_worker_pool_hpp
 #define ordered_worker_pool_hpp
 
-#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
@@ -52,60 +51,70 @@ class OrderedWorkerPool {
             return {};
         }
 
-        std::vector<std::optional<ResultType>> orderedResults(taskCount);
-        std::atomic<std::size_t> pendingCount(taskCount);
-        std::mutex completionMutex;
-        std::condition_variable completionCondition;
-        std::exception_ptr firstException;
-        std::mutex exceptionMutex;
+        struct BatchState {
+            std::vector<std::optional<ResultType>> orderedResults;
+            std::size_t remaining;
+            std::mutex completionMutex;
+            std::condition_variable completionCondition;
+            std::exception_ptr firstException;
+            Task &task;
 
-        for (std::size_t index = 0; index < taskCount; ++index) {
-            enqueue([&, index]() {
-                try {
-                    orderedResults[index] = task(index);
-                } catch (...) {
-                    std::lock_guard<std::mutex> exceptionLock(exceptionMutex);
-                    if (!firstException) {
-                        firstException = std::current_exception();
+            BatchState(std::size_t count, Task &taskRef)
+                : orderedResults(count), remaining(count), task(taskRef) {}
+        };
+
+        BatchState state(taskCount, task);
+
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            if (m_stopped) {
+                throw std::runtime_error("ordered worker pool stopped");
+            }
+            for (std::size_t index = 0; index < taskCount; ++index) {
+                m_tasks.emplace([&state, index]() {
+                    std::exception_ptr caughtException;
+                    try {
+                        state.orderedResults[index] = state.task(index);
+                    } catch (...) {
+                        caughtException = std::current_exception();
                     }
-                }
 
-                if (pendingCount.fetch_sub(1) == 1) {
-                    std::lock_guard<std::mutex> completionLock(completionMutex);
-                    completionCondition.notify_one();
-                }
-            });
+                    {
+                        std::lock_guard<std::mutex> completionLock(state.completionMutex);
+                        if (caughtException && !state.firstException) {
+                            state.firstException = caughtException;
+                        }
+                        if (--state.remaining == 0) {
+                            state.completionCondition.notify_one();
+                        }
+                    }
+                });
+            }
+        }
+        if (taskCount == 1) {
+            m_queueCondition.notify_one();
+        } else {
+            m_queueCondition.notify_all();
         }
 
         {
-            std::unique_lock<std::mutex> lock(completionMutex);
-            completionCondition.wait(lock, [&pendingCount]() { return pendingCount.load() == 0; });
+            std::unique_lock<std::mutex> lock(state.completionMutex);
+            state.completionCondition.wait(lock, [&state]() { return state.remaining == 0; });
         }
 
-        if (firstException) {
-            std::rethrow_exception(firstException);
+        if (state.firstException) {
+            std::rethrow_exception(state.firstException);
         }
 
         std::vector<ResultType> results;
         results.reserve(taskCount);
-        for (auto &result : orderedResults) {
+        for (auto &result : state.orderedResults) {
             results.push_back(std::move(result.value()));
         }
         return results;
     }
 
   private:
-    void enqueue(std::function<void()> task) {
-        {
-            std::lock_guard<std::mutex> lock(m_queueMutex);
-            if (m_stopped) {
-                throw std::runtime_error("ordered worker pool stopped");
-            }
-            m_tasks.push(std::move(task));
-        }
-        m_queueCondition.notify_one();
-    }
-
     void workerLoop() {
         while (true) {
             std::function<void()> task;
