@@ -807,10 +807,10 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
         return SendSuccess(ctx, qrcode::detect::Result(0));
     }
 
-    const std::string *fileContentPtr = &iter->second.content;
+    auto fileContent = std::make_shared<std::string>(std::move(ctx->request->form["file"].content));
     try {
         currentContext->GetDetectWorkerPool().submit(
-            [ctx, currentContext, traceId, type, fileContentPtr]() {
+            [ctx, currentContext, traceId, type, fileContent]() {
                 try {
                     TaskTimingLogger logger(traceId, "file", "");
 
@@ -818,8 +818,8 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
                     {
                         ScopedTimer timer(logger.timings.decodeMs);
                         image = qrcode::detect::ImageLoader::fromBytes(
-                            reinterpret_cast<const unsigned char *>(fileContentPtr->data()),
-                            fileContentPtr->size(),
+                            reinterpret_cast<const unsigned char *>(fileContent->data()),
+                            fileContent->size(),
                             colorModeForDetector(type));
                     }
 

@@ -102,28 +102,20 @@ std::string from_base64(std::string const &data) {
             continue;
         }
 
-        if ((v0 == 0xFF && src[i] != '=') ||
-            (v1 == 0xFF && src[i + 1] != '=') ||
-            (v2 == 0xFF && src[i + 2] != '=') ||
-            (v3 == 0xFF && src[i + 3] != '=')) {
+        if (i + 4 < n || v0 >= 64 || v1 >= 64) {
             return {};
         }
 
-        uint32_t triple = 0;
-        if (v0 < 64) {
-            triple |= static_cast<uint32_t>(v0) << 18;
-        }
-        if (v1 < 64) {
-            triple |= static_cast<uint32_t>(v1) << 12;
+        const uint32_t triple = (static_cast<uint32_t>(v0) << 18) |
+                                (static_cast<uint32_t>(v1) << 12) |
+                                (v2 < 64 ? (static_cast<uint32_t>(v2) << 6) : 0u);
+        if (src[i + 2] == '=' && src[i + 3] == '=') {
             *dst++ = static_cast<char>((triple >> 16) & 0xFF);
-        }
-        if (v2 < 64) {
-            triple |= static_cast<uint32_t>(v2) << 6;
+        } else if (v2 < 64 && src[i + 3] == '=') {
+            *dst++ = static_cast<char>((triple >> 16) & 0xFF);
             *dst++ = static_cast<char>((triple >> 8) & 0xFF);
-        }
-        if (v3 < 64) {
-            triple |= static_cast<uint32_t>(v3);
-            *dst++ = static_cast<char>(triple & 0xFF);
+        } else {
+            return {};
         }
     }
 
