@@ -79,12 +79,47 @@ std::vector<Rect> SlidingWindowDetector::CalculateWindows(int imageWidth, int im
     return windows;
 }
 
-Rect SlidingWindowDetector::mapToOriginal(const Rect &rect, const Rect &window) const {
+std::vector<Rect> SlidingWindowDetector::CalculateWindows(const std::shared_ptr<cv::Mat> &image, int maxWindowSize, float overlapRatio) {
+    if (!image || image->empty() || maxWindowSize <= 0 || std::max(image->cols, image->rows) <= maxWindowSize) {
+        return {};
+    }
+    return CalculateWindows(image->cols, image->rows, maxWindowSize, overlapRatio);
+}
+
+std::optional<Result> SlidingWindowDetector::DetectWindow(Detector &detector, const std::shared_ptr<cv::Mat> &image, const Rect &window, const std::string &traceId) {
+    if (!image || image->empty()) {
+        return std::nullopt;
+    }
+    return DetectWindowMat(detector, *image, window, traceId);
+}
+
+std::optional<Result> SlidingWindowDetector::DetectWindowMat(Detector &detector, const cv::Mat &image, const Rect &window, const std::string &traceId) {
+    if (image.empty() || window.x < 0 || window.y < 0 || window.width <= 0 || window.height <= 0 ||
+        window.x + window.width > image.cols || window.y + window.height > image.rows) {
+        return std::nullopt;
+    }
+
+    cv::Rect roi(window.x, window.y, window.width, window.height);
+    auto windowResult = detector.detectImpl(image(roi), traceId);
+    if (!windowResult) {
+        return std::nullopt;
+    }
+
+    std::vector<Value> mappedValues;
+    mappedValues.reserve(windowResult->values.size());
+    for (const auto &value : windowResult->values) {
+        Rect mappedRect = MapToOriginal(value.rect, window);
+        mappedValues.emplace_back(value.content, mappedRect);
+    }
+    return Result(windowResult->elapsed, std::move(mappedValues));
+}
+
+Rect SlidingWindowDetector::MapToOriginal(const Rect &rect, const Rect &window) {
     // Map coordinates from window to original image
     return Rect(rect.x + window.x, rect.y + window.y, rect.width, rect.height);
 }
 
-bool SlidingWindowDetector::isDuplicate(const Value &a, const Value &b) const {
+bool SlidingWindowDetector::IsDuplicate(const Value &a, const Value &b) {
     // Check if content is the same
     if (a.content != b.content) {
         return false;
@@ -122,7 +157,7 @@ bool SlidingWindowDetector::isDuplicate(const Value &a, const Value &b) const {
     return ratio1 > 0.5f || ratio2 > 0.5f;
 }
 
-Result SlidingWindowDetector::mergeResults(std::vector<Result> &&results) const {
+Result SlidingWindowDetector::MergeResults(std::vector<Result> &&results) {
     std::vector<Value> mergedValues;
     uint64_t totalElapsed = 0;
 
@@ -132,7 +167,7 @@ Result SlidingWindowDetector::mergeResults(std::vector<Result> &&results) const 
         for (auto &value : result.values) {
             bool isDup = false;
             for (const auto &existing : mergedValues) {
-                if (isDuplicate(value, existing)) {
+                if (IsDuplicate(value, existing)) {
                     isDup = true;
                     break;
                 }
@@ -166,26 +201,14 @@ std::optional<Result> SlidingWindowDetector::detectImpl(const cv::Mat &image, co
     windowResults.reserve(windows.size());
 
     for (const auto &window : windows) {
-        // Extract window region from image
-        cv::Rect roi(window.x, window.y, window.width, window.height);
-        cv::Mat windowImage = image(roi);
-
-        // Detect in window
-        auto windowResult = detector_->detectImpl(windowImage, traceId);
-
+        auto windowResult = DetectWindowMat(*detector_, image, window, traceId);
         if (windowResult) {
-            // Map coordinates to original image
-            std::vector<Value> mappedValues;
-            for (auto &value : windowResult->values) {
-                Rect mappedRect = mapToOriginal(value.rect, window);
-                mappedValues.emplace_back(value.content, mappedRect);
-            }
-            windowResults.emplace_back(windowResult->elapsed, std::move(mappedValues));
+            windowResults.push_back(std::move(*windowResult));
         }
     }
 
     // Merge results from all windows
-    return mergeResults(std::move(windowResults));
+    return MergeResults(std::move(windowResults));
 }
 
 }  // namespace detect

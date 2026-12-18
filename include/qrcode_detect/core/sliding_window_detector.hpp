@@ -22,18 +22,27 @@ class SlidingWindowDetector : public Detector {
     /// Calculate sliding window positions (static method for external use)
     static std::vector<Rect> CalculateWindows(int imageWidth, int imageHeight, int maxWindowSize = 1280, float overlapRatio = 0.2f);
 
+    /// Calculate sliding window positions for an image (returns empty if image fits in maxWindowSize)
+    static std::vector<Rect> CalculateWindows(const std::shared_ptr<cv::Mat> &image, int maxWindowSize = 1280, float overlapRatio = 0.2f);
+
+    /// Detect QR codes in a single window and map coordinates back to the original image
+    static std::optional<Result> DetectWindow(Detector &detector, const std::shared_ptr<cv::Mat> &image, const Rect &window, const std::string &traceId = "");
+
+    /// Merge detection results from all windows, removing duplicates
+    static Result MergeResults(std::vector<Result> &&results);
+
   protected:
     std::optional<Result> detectImpl(const cv::Mat &image, const std::string &traceId) override;
 
   private:
-    /// Map window coordinates to original image coordinates
-    Rect mapToOriginal(const Rect &rect, const Rect &window) const;
+    /// Detect QR codes in a single window on a cv::Mat and map coordinates back to the original image
+    static std::optional<Result> DetectWindowMat(Detector &detector, const cv::Mat &image, const Rect &window, const std::string &traceId);
 
-    /// Merge detection results from all windows, removing duplicates
-    Result mergeResults(std::vector<Result> &&results) const;
+    /// Map window coordinates to original image coordinates
+    static Rect MapToOriginal(const Rect &rect, const Rect &window);
 
     /// Check if two rects represent the same QR code (based on content and position)
-    bool isDuplicate(const Value &a, const Value &b) const;
+    static bool IsDuplicate(const Value &a, const Value &b);
 
     std::shared_ptr<Detector> detector_;
     int maxWindowSize_;

@@ -35,6 +35,8 @@
 #include <qrcode_detect/core/image_loader.hpp>
 #include <qrcode_detect/core/sliding_window_detector.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -225,6 +227,182 @@ std::shared_ptr<qrcode::detect::Detector> DetectorFactory(qrcode::detect::Detect
     return detector;
 }
 
+struct PreparedDetectItem {
+    std::shared_ptr<cv::Mat> image;
+    std::optional<qrcode::detect::Result> immediateResult;
+    std::string cacheKey;
+    std::unique_ptr<TaskTimingLogger> logger;
+};
+
+static std::vector<qrcode::detect::Result> runParallelSlidingWindowDetect(
+    std::vector<PreparedDetectItem> &preparedItems,
+    const context::Context &currentContext,
+    qrcode::detect::DetectorType type,
+    int maxWindowSize,
+    float overlapRatio,
+    const std::string &traceId,
+    const std::string &cacheDir,
+    bool useCache) {
+    struct ImageTaskSlice {
+        std::size_t startTaskIndex = 0;
+        std::size_t taskCount = 0;
+        bool windowed = false;
+    };
+
+    struct FlatWindowTask {
+        std::shared_ptr<cv::Mat> image;
+        std::optional<qrcode::detect::Rect> window;
+    };
+
+    struct WindowTaskOutcome {
+        std::optional<qrcode::detect::Result> result;
+        uint64_t createDetectorMs = 0;
+        std::chrono::steady_clock::time_point detectStart;
+        std::chrono::steady_clock::time_point detectEnd;
+        bool detectorValid = false;
+    };
+
+    std::vector<ImageTaskSlice> slices(preparedItems.size());
+    std::vector<FlatWindowTask> windowTasks;
+
+    for (std::size_t imageIndex = 0; imageIndex < preparedItems.size(); ++imageIndex) {
+        const auto &item = preparedItems[imageIndex];
+        if (!item.image) {
+            continue;
+        }
+
+        auto windows = qrcode::detect::SlidingWindowDetector::CalculateWindows(item.image, maxWindowSize, overlapRatio);
+        slices[imageIndex].startTaskIndex = windowTasks.size();
+        if (!windows.empty()) {
+            slices[imageIndex].windowed = true;
+            slices[imageIndex].taskCount = windows.size();
+            for (const auto &window : windows) {
+                windowTasks.push_back(FlatWindowTask{item.image, window});
+            }
+        } else {
+            slices[imageIndex].windowed = false;
+            slices[imageIndex].taskCount = 1;
+            windowTasks.push_back(FlatWindowTask{item.image, std::nullopt});
+        }
+    }
+
+    std::vector<WindowTaskOutcome> taskOutcomes;
+    if (!windowTasks.empty()) {
+        taskOutcomes = currentContext.GetDetectWorkerPool().run(
+            windowTasks.size(),
+            [&](std::size_t taskIndex) {
+                WindowTaskOutcome outcome;
+                const auto &task = windowTasks[taskIndex];
+
+                std::shared_ptr<qrcode::detect::Detector> detector;
+                {
+                    spdlog::stopwatch sw;
+                    detector = currentContext.GetDetector(type);
+                    outcome.createDetectorMs = duration_cast<milliseconds>(sw.elapsed()).count();
+                }
+
+                if (!detector) {
+                    SPDLOG_ERROR("[traceId={}] detector type 非法 {}", traceId, static_cast<int>(type));
+                    return outcome;
+                }
+
+                outcome.detectorValid = true;
+                outcome.detectStart = std::chrono::steady_clock::now();
+                if (task.window.has_value()) {
+                    outcome.result = qrcode::detect::SlidingWindowDetector::DetectWindow(*detector, task.image, *task.window, traceId);
+                } else {
+                    outcome.result = detector->detect(task.image, traceId);
+                }
+                outcome.detectEnd = std::chrono::steady_clock::now();
+                return outcome;
+            });
+    }
+
+    std::vector<qrcode::detect::Result> results;
+    results.reserve(preparedItems.size());
+
+    for (std::size_t imageIndex = 0; imageIndex < preparedItems.size(); ++imageIndex) {
+        auto &item = preparedItems[imageIndex];
+        const auto &slice = slices[imageIndex];
+        if (slice.taskCount == 0) {
+            results.push_back(item.immediateResult.has_value() ? std::move(*item.immediateResult) : qrcode::detect::Result(0u));
+            item.logger.reset();
+            continue;
+        }
+
+        bool allDetectorsValid = true;
+        uint64_t maxCreateDetectorMs = 0;
+        auto minDetectStart = std::chrono::steady_clock::time_point::max();
+        auto maxDetectEnd = std::chrono::steady_clock::time_point::min();
+
+        for (std::size_t offset = 0; offset < slice.taskCount; ++offset) {
+            const auto &outcome = taskOutcomes[slice.startTaskIndex + offset];
+            maxCreateDetectorMs = std::max(maxCreateDetectorMs, outcome.createDetectorMs);
+            if (!outcome.detectorValid) {
+                allDetectorsValid = false;
+                continue;
+            }
+            minDetectStart = std::min(minDetectStart, outcome.detectStart);
+            maxDetectEnd = std::max(maxDetectEnd, outcome.detectEnd);
+        }
+
+        if (item.logger) {
+            item.logger->timings.createDetectorMs = maxCreateDetectorMs;
+        }
+
+        if (!allDetectorsValid) {
+            results.emplace_back(0u);
+            item.logger.reset();
+            continue;
+        }
+
+        std::optional<qrcode::detect::Result> finalResult;
+        uint64_t mergeMs = 0;
+        if (slice.windowed) {
+            spdlog::stopwatch mergeSw;
+            std::vector<qrcode::detect::Result> windowResults;
+            windowResults.reserve(slice.taskCount);
+            for (std::size_t offset = 0; offset < slice.taskCount; ++offset) {
+                auto &outcome = taskOutcomes[slice.startTaskIndex + offset];
+                if (outcome.result.has_value()) {
+                    windowResults.push_back(std::move(*outcome.result));
+                }
+            }
+            finalResult = qrcode::detect::SlidingWindowDetector::MergeResults(std::move(windowResults));
+            mergeMs = duration_cast<milliseconds>(mergeSw.elapsed()).count();
+        } else {
+            finalResult = std::move(taskOutcomes[slice.startTaskIndex].result);
+        }
+
+        if (item.logger) {
+            uint64_t spanMs = (minDetectStart <= maxDetectEnd)
+                                  ? static_cast<uint64_t>(duration_cast<milliseconds>(maxDetectEnd - minDetectStart).count())
+                                  : 0;
+            item.logger->timings.detectMs = spanMs + mergeMs;
+        }
+
+        if (!finalResult.has_value()) {
+            results.emplace_back(0u);
+            item.logger.reset();
+            continue;
+        }
+
+        if (useCache) {
+            if (item.logger) {
+                ScopedTimer timer(item.logger->timings.cacheSaveMs);
+                saveCache(cacheDir, item.cacheKey, traceId, *finalResult);
+            } else {
+                saveCache(cacheDir, item.cacheKey, traceId, *finalResult);
+            }
+        }
+
+        results.push_back(std::move(*finalResult));
+        item.logger.reset();
+    }
+
+    return results;
+}
+
 int Detect::detect(const HttpContextPtr &ctx) {
     const auto traceId = getOrCreateTraceId(ctx);
     const auto &json = ctx->request->GetJson();
@@ -259,6 +437,71 @@ int Detect::detect(const HttpContextPtr &ctx) {
         bool useCache = !cacheDir.empty() && params.cache;
 
         try {
+            if (params.maxWindowSize > 0) {
+                auto preparedItems = currentContext->GetDetectWorkerPool().run(
+                    params.url.size(),
+                    [&](std::size_t index) {
+                        const auto &url = params.url[index];
+                        if (!(url.find("http://") == 0 || url.find("https://") == 0)) {
+                            SPDLOG_ERROR("[traceId={}] url 非法 {}", traceId, url);
+                            return PreparedDetectItem{nullptr, qrcode::detect::Result(0u), {}, nullptr};
+                        }
+
+                        auto logger = std::make_unique<TaskTimingLogger>(traceId, "url", url);
+
+                        std::string cacheKey;
+                        if (useCache) {
+                            qrcode::detect::Result cachedResult{0};
+                            bool hit = false;
+                            {
+                                ScopedTimer timer(logger->timings.cacheLookupMs);
+                                cacheKey = computeCacheKey(url, static_cast<int>(params.type), params.maxWindowSize, params.overlapRatio);
+                                hit = loadCache(cacheDir, cacheKey, traceId, cachedResult);
+                            }
+                            if (hit) {
+                                logger->timings.cacheHit = true;
+                                return PreparedDetectItem{nullptr, std::move(cachedResult), {}, nullptr};
+                            }
+                        }
+
+                        qrcode::common::AutoBuffer buffer;
+                        std::size_t size = 0;
+                        {
+                            ScopedTimer timer(logger->timings.downloadMs);
+                            size = qrcode::download::image_from_url(url, buffer);
+                        }
+
+                        if (size == 0) {
+                            SPDLOG_WARN("[traceId={}] download failed or empty: {}", traceId, url);
+                            return PreparedDetectItem{nullptr, qrcode::detect::Result(0u), {}, nullptr};
+                        }
+
+                        std::shared_ptr<cv::Mat> image;
+                        {
+                            ScopedTimer timer(logger->timings.decodeMs);
+                            image = qrcode::detect::ImageLoader::fromBuffer(buffer, colorModeForDetector(params.type));
+                        }
+
+                        if (!image) {
+                            SPDLOG_ERROR("[traceId={}] image decode fail", traceId);
+                            return PreparedDetectItem{nullptr, qrcode::detect::Result(0u), {}, nullptr};
+                        }
+
+                        return PreparedDetectItem{std::move(image), std::nullopt, std::move(cacheKey), std::move(logger)};
+                    });
+
+                auto results = runParallelSlidingWindowDetect(
+                    preparedItems,
+                    *currentContext,
+                    params.type,
+                    params.maxWindowSize,
+                    params.overlapRatio,
+                    traceId,
+                    cacheDir,
+                    useCache);
+                return SendSuccess(ctx, results);
+            }
+
             auto results = currentContext->GetDetectWorkerPool().run(
                 params.url.size(),
                 [&](std::size_t index) {
@@ -354,6 +597,38 @@ int Detect::detect(const HttpContextPtr &ctx) {
         }
 
         try {
+            if (params.maxWindowSize > 0) {
+                auto preparedItems = currentContext->GetDetectWorkerPool().run(
+                    base64Items.size(),
+                    [&](std::size_t index) {
+                        auto logger = std::make_unique<TaskTimingLogger>(traceId, "base64", std::to_string(index));
+
+                        std::shared_ptr<cv::Mat> image;
+                        {
+                            ScopedTimer timer(logger->timings.decodeMs);
+                            image = qrcode::detect::ImageLoader::fromBase64(*base64Items[index], colorModeForDetector(params.type));
+                        }
+
+                        if (!image) {
+                            SPDLOG_ERROR("[traceId={}] image decode fail", traceId);
+                            return PreparedDetectItem{nullptr, qrcode::detect::Result(0u), {}, nullptr};
+                        }
+
+                        return PreparedDetectItem{std::move(image), std::nullopt, {}, std::move(logger)};
+                    });
+
+                auto results = runParallelSlidingWindowDetect(
+                    preparedItems,
+                    *currentContext,
+                    params.type,
+                    params.maxWindowSize,
+                    params.overlapRatio,
+                    traceId,
+                    "",
+                    false);
+                return SendSuccess(ctx, results);
+            }
+
             auto results = currentContext->GetDetectWorkerPool().run(
                 base64Items.size(),
                 [&](std::size_t index) {
@@ -416,10 +691,102 @@ int Detect::detectFile(const HttpContextPtr &ctx) {
     const std::string &content = iter->second.content;
     TaskTimingLogger logger(traceId, "file", "");
 
+    auto currentContext = context::Context::Current();
+    if (!currentContext) {
+        SPDLOG_ERROR("[traceId={}] context not initialized", traceId);
+        return SendFail(ctx, 500, "context not initialized");
+    }
+
+    if (maxWindowSize > 0) {
+        if (type < qrcode::detect::DetectorType::Wechat || type > qrcode::detect::DetectorType::ZBar) {
+            SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
+            auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
+            return SendFail(ctx, 400, msg);
+        }
+
+        std::shared_ptr<cv::Mat> image;
+        {
+            ScopedTimer timer(logger.timings.decodeMs);
+            image = qrcode::detect::ImageLoader::fromBytes((const unsigned char *)content.data(), content.size(), colorModeForDetector(type));
+        }
+
+        auto windows = qrcode::detect::SlidingWindowDetector::CalculateWindows(image, maxWindowSize, overlapRatio);
+        if (!windows.empty()) {
+            struct FileWindowOutcome {
+                std::optional<qrcode::detect::Result> result;
+                uint64_t createDetectorMs = 0;
+            };
+
+            try {
+                std::optional<qrcode::detect::Result> result;
+                uint64_t maxCreateDetectorMs = 0;
+                {
+                    ScopedTimer timer(logger.timings.detectMs);
+                    auto windowOutcomes = currentContext->GetDetectWorkerPool().run(
+                        windows.size(),
+                        [&](std::size_t index) {
+                            FileWindowOutcome outcome;
+                            std::shared_ptr<qrcode::detect::Detector> detector;
+                            {
+                                spdlog::stopwatch sw;
+                                detector = currentContext->GetDetector(type);
+                                outcome.createDetectorMs = duration_cast<milliseconds>(sw.elapsed()).count();
+                            }
+                            if (!detector) {
+                                return outcome;
+                            }
+                            outcome.result = qrcode::detect::SlidingWindowDetector::DetectWindow(*detector, image, windows[index], traceId);
+                            return outcome;
+                        });
+
+                    std::vector<qrcode::detect::Result> windowResults;
+                    windowResults.reserve(windowOutcomes.size());
+                    for (auto &outcome : windowOutcomes) {
+                        maxCreateDetectorMs = std::max(maxCreateDetectorMs, outcome.createDetectorMs);
+                        if (outcome.result.has_value()) {
+                            windowResults.push_back(std::move(*outcome.result));
+                        }
+                    }
+                    result = qrcode::detect::SlidingWindowDetector::MergeResults(std::move(windowResults));
+                }
+                logger.timings.createDetectorMs = maxCreateDetectorMs;
+
+                if (result) {
+                    return SendSuccess(ctx, result.value());
+                }
+                return SendSuccess(ctx, qrcode::detect::Result(0));
+            } catch (const std::exception &err) {
+                SPDLOG_ERROR("[traceId={}] {}", traceId, err.what());
+                return SendFail(ctx, 400, err.what());
+            }
+        }
+
+        std::shared_ptr<qrcode::detect::Detector> detector;
+        {
+            ScopedTimer timer(logger.timings.createDetectorMs);
+            detector = currentContext->GetDetector(type);
+        }
+        if (!detector) {
+            SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
+            auto msg = fmt::format("create detector fial type: {}", static_cast<int>(type));
+            return SendFail(ctx, 400, msg);
+        }
+
+        std::optional<qrcode::detect::Result> result;
+        {
+            ScopedTimer timer(logger.timings.detectMs);
+            result = detector->detect(image, traceId);
+        }
+        if (result) {
+            return SendSuccess(ctx, result.value());
+        }
+        return SendSuccess(ctx, qrcode::detect::Result(0));
+    }
+
     std::shared_ptr<qrcode::detect::Detector> detector;
     {
         ScopedTimer timer(logger.timings.createDetectorMs);
-        detector = DetectorFactory(type, *context::Context::Current(), maxWindowSize, overlapRatio);
+        detector = DetectorFactory(type, *currentContext, maxWindowSize, overlapRatio);
     }
     if (!detector) {
         SPDLOG_ERROR("[traceId={}] create detector fial type: {}", traceId, static_cast<int>(type));
